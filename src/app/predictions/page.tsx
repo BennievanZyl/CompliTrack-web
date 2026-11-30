@@ -197,11 +197,13 @@ function buildAccuracy(
   weeksBack = 10
 ): AccuracyPoint[] {
   const sorted  = [...rows].sort((a, b) => b.cash_up_date.localeCompare(a.cash_up_date))
-  // Build a map: date → predicted_final from snapshots
+  // Build a map: date → Phase 2 recalculated from raw snapshot data.
+  // Never trust stored predicted_final — it may have been computed with old code.
+  // timeExtrapolate gives the correct linear projection: sales_at_time ÷ fraction_elapsed.
   const snapMap = new Map(
     snaps
-      .filter(s => s.predicted_final != null && s.predicted_final > 0)
-      .map(s => [s.snapshot_date, s.predicted_final as number])
+      .filter(s => s.sales_at_time > 0)
+      .map(s => [s.snapshot_date, timeExtrapolate(s.sales_at_time, s.snapshot_time)])
   )
 
   const points: AccuracyPoint[] = []
