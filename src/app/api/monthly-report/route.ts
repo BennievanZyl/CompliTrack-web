@@ -13,6 +13,15 @@ function fmt(n: number) {
 
 export async function POST(req: NextRequest) {
   try {
+    // Validate environment variables first so the error is obvious
+    if (!process.env.ANTHROPIC_API_KEY) {
+      console.error('[monthly-report] ANTHROPIC_API_KEY is not set in environment variables')
+      return NextResponse.json({ error: 'AI report generation is not configured (missing API key). Please contact your administrator.' }, { status: 500 })
+    }
+    if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+      return NextResponse.json({ error: 'Database service key is not configured.' }, { status: 500 })
+    }
+
     const { storeId, month, year, userId } = await req.json()
     if (!storeId || !month || !year) {
       return NextResponse.json({ error: 'Missing storeId, month, or year' }, { status: 400 })
@@ -348,8 +357,8 @@ Keep the tone professional but plain-spoken — this is for a restaurant manager
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-6',
-        max_tokens: 4096,
+        model: 'claude-haiku-4-5-20251001',
+        max_tokens: 2048,
         messages: [{ role: 'user', content: prompt }],
       }),
     })
