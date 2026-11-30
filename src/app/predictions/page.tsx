@@ -239,16 +239,69 @@ function buildAccuracy(
   return points
 }
 
-/* ── Phase 2 ratio ───────────────────────────────────────────── */
-function buildPhase2Ratio(cashups: CashupRow[], snaps: SnapshotRow[], todayStr: string, todayDow: number) {
-  const todayCat  = getDomCat(todayStr)
-  const cashupMap = new Map(cashups.map(c => [c.cash_up_date, c.cash_up_total]))
+/* ── Phase 2 helpers ─────────────────────────────────────────── */
+
+/** Parse "HH:MM:SS" or "HH:MM" → total minutes since midnight */
+function timeToMinutes(t: string): number {
+  const [h, m] = t.split(':').map(Number)
+  return h * 60 + (m || 0)
+}
+
+/**
+ * Time-based linear extrapolation.
+ * At snapshot time we know what fraction of the trading day has elapsed.
+ * Project: predicted_final = sales_at_time ÷ fraction_elapsed
+ * openHour / closeHour are configurable defaults for a typical store.
+ */
+function timeExtrapolate(salesAtTime: number, snapshotTime: string, openHour = 10, closeHour = 21): number {
+  const snapMins  = timeToMinutes(snapshotTime)
+  const openMins  = openHour  * 60
+  const closeMins = closeHour * 60
+  const elapsed   = Math.max(1, snapMins - openMins)
+  const total     = closeMins - openMins
+  // clamp fraction to 10%–98% — don't extrapolate before the day barely started
+  // or if the snapshot is taken near/after close
+  const fraction = Math.min(0.98, Math.max(0.10, elapsed / total))
+  return Math.round((salesAtTime / fraction) / 10) * 10
+}
+
+/**
+ * Phase 2 ratio builder.
+ *
+ * KEY FIX: only match historical snapshots taken within ±90 minutes of
+ * today's snapshot time.  A snapshot at 18:30 (near close) has a very
+ * different final/at-time multiplier than one at 15:00 — mixing them
+ * produces garbage ratios.
+ *
+ * Returns:
+ *   method: 'ratio' | 'linear' | 'none'
+ *   avgRatio: the multiplier (null if linear/none)
+ *   linearPct: fraction elapsed used for linear estimate (null if ratio/none)
+ *   ratioSamples: how many time-matched pairs were found
+ *   usingDomFilter: true when payday-zone same-DOW pairs were used
+ */
+function buildPhase2Ratio(
+  cashups: CashupRow[],
+  snaps: SnapshotRow[],
+  todayStr: string,
+  todayDow: number,
+  todaySnapTime: string,   // the actual snapshot_time for today e.g. "15:58:00"
+) {
+  const todayCat     = getDomCat(todayStr)
+  const cashupMap    = new Map(cashups.map(c => [c.cash_up_date, c.cash_up_total]))
+  const todaySnapMin = timeToMinutes(todaySnapTime)
+  const TIME_WINDOW  = 90   // ±90 minutes
 
   const pairs = snaps
-    .filter(s => s.snapshot_date !== todayStr && s.sales_at_time > 0)
+    .filter(s => {
+      if (s.snapshot_date === todayStr || s.sales_at_time <= 0) return false
+      // Only use historical snapshots taken at a similar time of day
+      const diff = Math.abs(timeToMinutes(s.snapshot_time) - todaySnapMin)
+      return diff <= TIME_WINDOW
+    })
     .map(s => {
       const final = cashupMap.get(s.snapshot_date)
-      if (!final) return null
+      if (!final || final <= 0) return null
       const dow = new Date(s.snapshot_date + 'T12:00:00').getDay()
       const cat = getDomCat(s.snapshot_date)
       return { dow, cat, ratio: final / s.sales_at_time }
@@ -257,12 +310,37 @@ function buildPhase2Ratio(cashups: CashupRow[], snaps: SnapshotRow[], todayStr: 
 
   const primary  = pairs.filter(p => p.dow === todayDow && p.cat === todayCat)
   const fallback = pairs.filter(p => p.dow === todayDow)
+  const anyDay   = pairs  // last resort: any DOW, time-matched
 
-  const pool = primary.length >= 2 ? primary : fallback
-  if (pool.length === 0) return { avgRatio: null, ratioSamples: 0, usingDomFilter: false }
+  // Need at least 2 time-matched same-DOW pairs to trust ratio
+  const pool =
+    primary.length  >= 2 ? primary  :
+    fallback.length >= 2 ? fallback :
+    null  // not enough — will fall back to linear
 
-  const avgRatio = pool.reduce((s, p) => s + p.ratio, 0) / pool.length
-  return { avgRatio, ratioSamples: pool.length, usingDomFilter: primary.length >= 2 }
+  if (pool) {
+    const avgRatio = pool.reduce((s, p) => s + p.ratio, 0) / pool.length
+    return {
+      method:        'ratio' as const,
+      avgRatio,
+      linearPct:     null,
+      ratioSamples:  pool.length,
+      usingDomFilter: primary.length >= 2,
+    }
+  }
+
+  // Not enough time-matched ratio samples → linear time extrapolation
+  const snapMins    = timeToMinutes(todaySnapTime)
+  const elapsed     = Math.max(1, snapMins - 10 * 60)
+  const total       = (21 - 10) * 60
+  const fraction    = Math.min(0.98, Math.max(0.10, elapsed / total))
+  return {
+    method:        'linear' as const,
+    avgRatio:      null,
+    linearPct:     Math.round(fraction * 100),
+    ratioSamples:  anyDay.length,  // show how many exist (even if too few to use as ratio)
+    usingDomFilter: false,
+  }
 }
 
 /* ── date helpers ────────────────────────────────────────────── */
@@ -357,7 +435,9 @@ export default function PredictionsPage() {
   /* Phase 2 */
   const [todaySnap,      setTodaySnap]      = useState<SnapshotRow | null>(null)
   const [phase2Pred,     setPhase2Pred]     = useState<number | null>(null)
+  const [phase2Method,   setPhase2Method]   = useState<'ratio' | 'linear' | 'none'>('none')
   const [ratioSamples,   setRatioSamples]   = useState(0)
+  const [linearPct,      setLinearPct]      = useState<number | null>(null)
   const [usingDomFilter, setUsingDomFilter] = useState(false)
 
   const todayStr = new Date().toISOString().split('T')[0]
@@ -407,14 +487,20 @@ export default function PredictionsPage() {
     const todaySnapshot = snaps.find(s => s.snapshot_date === todayStr) || null
     setTodaySnap(todaySnapshot)
 
-    /* Phase 2 ratio */
-    const { avgRatio, ratioSamples: rs, usingDomFilter: domF } = buildPhase2Ratio(data, snaps, todayStr, todayDow)
-    setRatioSamples(rs)
-    setUsingDomFilter(domF)
-    if (todaySnapshot && todaySnapshot.predicted_final) {
-      setPhase2Pred(todaySnapshot.predicted_final)
-    } else if (todaySnapshot && avgRatio) {
-      setPhase2Pred(Math.round(todaySnapshot.sales_at_time * avgRatio / 10) * 10)
+    /* Phase 2 — always recompute from live ratio/linear logic (never trust stored predicted_final
+       as it may have been saved with insufficient ratio data earlier in the same day) */
+    if (todaySnapshot) {
+      const p2 = buildPhase2Ratio(data, snaps, todayStr, todayDow, todaySnapshot.snapshot_time)
+      setRatioSamples(p2.ratioSamples)
+      setUsingDomFilter(p2.usingDomFilter)
+      setPhase2Method(p2.method)
+      setLinearPct(p2.linearPct)
+      if (p2.method === 'ratio' && p2.avgRatio) {
+        setPhase2Pred(Math.round(todaySnapshot.sales_at_time * p2.avgRatio / 10) * 10)
+      } else {
+        // Linear time extrapolation — most honest when ratio data is thin
+        setPhase2Pred(timeExtrapolate(todaySnapshot.sales_at_time, todaySnapshot.snapshot_time))
+      }
     }
 
     /* predictions for each DOW using next occurrence of that day */
@@ -525,8 +611,22 @@ export default function PredictionsPage() {
                   </div>
                   <div style={{ fontSize: 42, fontWeight: 900, color: '#166534', letterSpacing: '-1px', lineHeight: 1 }}>{cur(phase2Pred)}</div>
                   <div style={{ fontSize: 13, color: '#16a34a', marginTop: 6 }}>
-                    Based on {cur(todaySnap!.sales_at_time)} at {todaySnap!.snapshot_time} · {ratioSamples} {usingDomFilter ? `${getDomCat(todayStr)}-month ` : ''}{DOW_FULL[todayDow]} ratio sample{ratioSamples !== 1 ? 's' : ''}{!usingDomFilter && ratioSamples > 0 ? ' (all month periods — building DOM data)' : ''}
-                    {todayPred && (
+                    {phase2Method === 'linear' ? (
+                      <>
+                        Based on {cur(todaySnap!.sales_at_time)} at {todaySnap!.snapshot_time.substring(0,5)}
+                        {' · '}<strong>{linearPct}% of trading day elapsed</strong> → linear projection
+                        {' · '}<span style={{ color: '#d97706' }}>
+                          Building ratio data ({ratioSamples} time-matched sample{ratioSamples !== 1 ? 's' : ''} — need 2+)
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        Based on {cur(todaySnap!.sales_at_time)} at {todaySnap!.snapshot_time.substring(0,5)}
+                        {' · '}{ratioSamples} {usingDomFilter ? `${getDomCat(todayStr)}-zone ` : ''}{DOW_FULL[todayDow]} ratio sample{ratioSamples !== 1 ? 's' : ''}
+                        {!usingDomFilter ? ' (all zones — building DOM data)' : ''}
+                      </>
+                    )}
+                    {todayPred && phase2Pred && (
                       <span style={{ marginLeft: 8, color: phase2Pred > todayPred.mid ? '#15803d' : '#6b7280', fontWeight: 700 }}>
                         {phase2Pred > todayPred.mid ? `▲ +${Math.round((phase2Pred/todayPred.mid-1)*100)}%` : `▼ ${Math.round((phase2Pred/todayPred.mid-1)*100)}%`} vs baseline
                       </span>
