@@ -26,7 +26,8 @@ type SnapshotRow = {
   predicted_final: number | null
 }
 
-type DomCat = 'early' | 'mid' | 'late'
+// 4 zones: 'early' (1–10) | 'mid' (11–19) | 'preend' (20–24) | 'payday' (25–31)
+type DomCat = 'early' | 'mid' | 'preend' | 'payday'
 
 type DayPrediction = {
   dow: number
@@ -39,8 +40,9 @@ type DayPrediction = {
   confidence: number
   samples: number
   domCat: DomCat
-  domEffect: number   // % adjustment (positive = boost, negative = drag)
+  domEffect: number      // % adjustment from DOM zone (pos = boost, neg = drag)
   domSamples: number
+  spilloverBoost: number // extra % from payday-weekend spillover
 }
 
 type AccuracyPoint = {
@@ -51,20 +53,78 @@ type AccuracyPoint = {
   errorPct: number
   predictedCustomers: number
   actualCustomers: number
+  isPhase2: boolean      // true = Phase 2 snapshot prediction was used
 }
 
 /* ── DOM helpers ─────────────────────────────────────────────── */
 function getDomCat(dateStr: string): DomCat {
   const day = parseInt(dateStr.split('-')[2], 10)
   if (day <= 10) return 'early'
-  if (day <= 20) return 'mid'
-  return 'late'
+  if (day <= 19) return 'mid'
+  if (day <= 24) return 'preend'
+  return 'payday'
 }
 
 const DOM_LABEL: Record<DomCat, string> = {
-  early: 'Early month (1–10)',
-  mid:   'Mid-month (11–20)',
-  late:  'Month-end (21–31)',
+  early:   'Early month (1–10)',
+  mid:     'Mid-month (11–19)',
+  preend:  'Pre-payday (20–24)',
+  payday:  'Payday zone (25–31)',
+}
+
+/**
+ * Payday weekend spillover.
+ * In SA many workers are paid on the 25th or the last working day of the month.
+ * When those dates fall on a weekend, the adjacent Friday and/or Monday see
+ * dramatically higher traffic. This function returns an *additional* multiplier
+ * (e.g. 0.20 = +20%) to layer on top of the DOM zone adjustment for a given date.
+ */
+function getPaydaySpillover(dateStr: string): number {
+  const d        = new Date(dateStr + 'T12:00:00')
+  const day      = d.getDate()
+  const month    = d.getMonth()
+  const year     = d.getFullYear()
+
+  const lastDay        = new Date(year, month + 1, 0).getDate()
+  const twentyFifthDow = new Date(year, month, 25).getDay()       // 0=Sun … 6=Sat
+  const lastDayDow     = new Date(year, month, lastDay).getDay()
+
+  let boost = 0
+
+  /* ── 25th on Saturday → Fri 24th (+20%) and Mon 27th (+12%) surge ── */
+  if (twentyFifthDow === 6) {
+    if (day === 24) boost += 0.20
+    if (day === 27) boost += 0.12
+  }
+  /* ── 25th on Sunday → Mon 26th biggest surge (+20%), Fri 24th (+8%) ── */
+  if (twentyFifthDow === 0) {
+    if (day === 24) boost += 0.08
+    if (day === 26) boost += 0.20
+  }
+  /* ── 25th on Monday → Fri 23rd gets some uplift (+8%) ── */
+  if (twentyFifthDow === 1) {
+    if (day === 23) boost += 0.08
+  }
+
+  /* ── Last day of month on Saturday → Fri (lastDay-1) huge (+25%), Thu (+8%) ── */
+  if (lastDayDow === 6) {
+    if (day === lastDay - 1) boost += 0.25
+    if (day === lastDay - 2) boost += 0.08
+  }
+  /* ── Last day of month on Sunday → Fri (lastDay-2) big boost (+20%), Thu (+5%) ── */
+  if (lastDayDow === 0) {
+    if (day === lastDay - 2) boost += 0.20
+    if (day === lastDay - 3) boost += 0.05
+  }
+  /* ── Last day on Monday → Fri before (lastDay-3) gets uplift (+10%) ── */
+  if (lastDayDow === 1) {
+    if (day === lastDay - 3) boost += 0.10
+  }
+
+  /* ── General: last-week Friday always trades above average ── */
+  if (day >= 25 && d.getDay() === 5) boost += 0.08
+
+  return boost
 }
 
 /* ── weighted prediction ─────────────────────────────────────── */
@@ -83,65 +143,97 @@ function predictDow(
 
   /* base weighted mean */
   const weights = sameDow.map((_, i) => Math.pow(0.85, i))
-  const tw = weights.reduce((a, b) => a + b, 0)
+  const tw  = weights.reduce((a, b) => a + b, 0)
   const wMean = sameDow.reduce((s, r, i) => s + r.cash_up_total * weights[i], 0) / tw
   const wVar  = sameDow.reduce((s, r, i) => s + weights[i] * Math.pow(r.cash_up_total - wMean, 2), 0) / tw
   const wStd  = Math.sqrt(wVar)
   const wCust = sameDow.reduce((s, r, i) => s + r.customer_count * weights[i], 0) / tw
 
-  /* DOM adjustment */
+  /* DOM zone adjustment (4-zone, tighter blend for payday zone) */
   const targetCat = getDomCat(targetDateStr)
   const sameCat   = sameDow.filter(r => getDomCat(r.cash_up_date) === targetCat)
-  let domEffect   = 0
-  if (sameCat.length >= 2 && sameDow.length >= 4) {
+
+  let domEffect = 0
+  if (sameCat.length >= 1 && sameDow.length >= 3) {
     const avgAll = sameDow.reduce((s, r) => s + r.cash_up_total, 0) / sameDow.length
     const avgCat = sameCat.reduce((s, r) => s + r.cash_up_total, 0) / sameCat.length
-    const rawMult    = avgCat / avgAll
-    const blendWeight = Math.min(1, sameCat.length / 8)
-    const effMult    = 1 + blendWeight * (rawMult - 1)
+    const rawMult = avgCat / avgAll
+    // Payday zone: blend faster (fewer samples per zone is expected)
+    // preend/payday zones use /4; early/mid use /8
+    const blendDenom   = (targetCat === 'payday' || targetCat === 'preend') ? 4 : 8
+    const blendWeight  = Math.min(1, sameCat.length / blendDenom)
+    const effMult      = 1 + blendWeight * (rawMult - 1)
     domEffect = Math.round((effMult - 1) * 100)
   }
 
-  const effMult = 1 + domEffect / 100
-  const round10 = (n: number) => Math.round(n / 10) * 10
+  /* Payday weekend spillover */
+  const spilloverBoost   = getPaydaySpillover(targetDateStr)
+  const spilloverEffect  = Math.round(spilloverBoost * 100)
+
+  const totalMult = (1 + domEffect / 100) * (1 + spilloverBoost)
+  const round10   = (n: number) => Math.round(n / 10) * 10
 
   return {
     dow,
-    label:      DOW_FULL[dow],
-    mid:        round10(wMean * effMult),
-    min:        round10(Math.max(0, (wMean - wStd) * effMult)),
-    max:        round10((wMean + wStd) * effMult),
-    customers:  Math.round(wCust),
-    avgTicket:  wCust > 0 ? Math.round((wMean * effMult) / wCust) : 0,
-    confidence: Math.min(95, 30 + sameDow.length * 6),
-    samples:    sameDow.length,
-    domCat:     targetCat,
+    label:         DOW_FULL[dow],
+    mid:           round10(wMean * totalMult),
+    min:           round10(Math.max(0, (wMean - wStd) * totalMult)),
+    max:           round10((wMean + wStd) * totalMult),
+    customers:     Math.round(wCust),
+    avgTicket:     wCust > 0 ? Math.round((wMean * totalMult) / wCust) : 0,
+    confidence:    Math.min(95, 30 + sameDow.length * 6),
+    samples:       sameDow.length,
+    domCat:        targetCat,
     domEffect,
-    domSamples: sameCat.length,
+    domSamples:    sameCat.length,
+    spilloverBoost: spilloverEffect,
   }
 }
 
-/* ── accuracy history ────────────────────────────────────────── */
-function buildAccuracy(rows: CashupRow[], snaps: SnapshotRow[], weeksBack = 10): AccuracyPoint[] {
-  const sorted = [...rows].sort((a, b) => b.cash_up_date.localeCompare(a.cash_up_date))
+/* ── accuracy history (uses Phase 2 snapshot when available) ─── */
+function buildAccuracy(
+  rows: CashupRow[],
+  snaps: SnapshotRow[],
+  weeksBack = 10
+): AccuracyPoint[] {
+  const sorted  = [...rows].sort((a, b) => b.cash_up_date.localeCompare(a.cash_up_date))
+  // Build a map: date → predicted_final from snapshots
+  const snapMap = new Map(
+    snaps
+      .filter(s => s.predicted_final != null && s.predicted_final > 0)
+      .map(s => [s.snapshot_date, s.predicted_final as number])
+  )
+
   const points: AccuracyPoint[] = []
   for (const target of sorted.slice(0, weeksBack)) {
     const dow      = new Date(target.cash_up_date + 'T12:00:00').getDay()
     const training = rows.filter(r => r.cash_up_date !== target.cash_up_date)
-    const pred     = predictDow(training, dow, target.cash_up_date)
-    if (!pred || pred.samples < 2) continue
-    // Use snapshot-refined predicted_final if available — more accurate than Phase 1 alone
-    const snapForDate    = snaps.find(s => s.snapshot_date === target.cash_up_date)
-    const predictedValue = snapForDate?.predicted_final ?? pred.mid
-    const errorPct = Math.round(Math.abs(target.cash_up_total - predictedValue) / predictedValue * 100)
+
+    // Prefer Phase 2 snapshot prediction; fall back to Phase 1 baseline
+    const phase2Val  = snapMap.get(target.cash_up_date)
+    let predicted: number
+    let isPhase2: boolean
+
+    if (phase2Val) {
+      predicted = phase2Val
+      isPhase2  = true
+    } else {
+      const pred = predictDow(training, dow, target.cash_up_date)
+      if (!pred || pred.samples < 2) continue
+      predicted = pred.mid
+      isPhase2  = false
+    }
+
+    const errorPct = Math.round(Math.abs(target.cash_up_total - predicted) / predicted * 100)
     points.push({
       date:               target.cash_up_date,
       label:              `${DOW[dow]} ${target.cash_up_date.substring(5)}`,
-      predicted:          predictedValue,
+      predicted,
       actual:             target.cash_up_total,
       errorPct,
-      predictedCustomers: pred.customers,
+      predictedCustomers: 0,
       actualCustomers:    target.customer_count,
+      isPhase2,
     })
   }
   return points
@@ -163,19 +255,14 @@ function buildPhase2Ratio(cashups: CashupRow[], snaps: SnapshotRow[], todayStr: 
     })
     .filter(Boolean) as { dow: number; cat: DomCat; ratio: number }[]
 
-  // Primary: same weekday AND same DOM category (early/mid/late month)
-  const primary   = pairs.filter(p => p.dow === todayDow && p.cat === todayCat)
-  // Fallback: same weekday, any DOM category
-  const fallback  = pairs.filter(p => p.dow === todayDow)
-  // Universal: any day (ratio final/snapshot consistent across days — last resort)
-  const universal = pairs
+  const primary  = pairs.filter(p => p.dow === todayDow && p.cat === todayCat)
+  const fallback = pairs.filter(p => p.dow === todayDow)
 
-  const usingUniversal = primary.length < 2 && fallback.length === 0 && universal.length > 0
-  const pool = primary.length >= 2 ? primary : fallback.length > 0 ? fallback : universal
-  if (pool.length === 0) return { avgRatio: null, ratioSamples: 0, usingDomFilter: false, usingUniversal: false }
+  const pool = primary.length >= 2 ? primary : fallback
+  if (pool.length === 0) return { avgRatio: null, ratioSamples: 0, usingDomFilter: false }
 
   const avgRatio = pool.reduce((s, p) => s + p.ratio, 0) / pool.length
-  return { avgRatio, ratioSamples: pool.length, usingDomFilter: primary.length >= 2, usingUniversal }
+  return { avgRatio, ratioSamples: pool.length, usingDomFilter: primary.length >= 2 }
 }
 
 /* ── date helpers ────────────────────────────────────────────── */
@@ -189,7 +276,7 @@ function nextDateForDow(targetDow: number): string {
 
 /* ── currency ────────────────────────────────────────────────── */
 function cur(n: number) {
-  return 'R ' + Math.round(n).toLocaleString('en-ZA')
+  return 'R ' + Math.round(n).toLocaleString('en-ZA')
 }
 
 /* ── sub-components ──────────────────────────────────────────── */
@@ -203,12 +290,39 @@ function ConfPill({ pct }: { pct: number }) {
   )
 }
 
-function DomTag({ effect, samples }: { effect: number; samples: number }) {
-  if (samples < 2 || Math.abs(effect) <= 2) return null
-  const up = effect > 0
+function DomTag({ effect, samples, cat, spillover }: { effect: number; samples: number; cat: DomCat; spillover: number }) {
+  const totalEffect = effect + spillover
+  if (Math.abs(totalEffect) <= 2) return null
+
+  const isPayday   = cat === 'payday'
+  const isSpillover = spillover > 0
+  const up         = totalEffect > 0
+
+  let label = ''
+  if (isPayday && isSpillover) {
+    label = `↑ Payday weekend +${totalEffect}%`
+  } else if (isPayday) {
+    label = `↑ Payday zone +${totalEffect}%`
+  } else if (cat === 'preend') {
+    label = up ? `↑ Pre-payday +${totalEffect}%` : `↓ Pre-payday ${totalEffect}%`
+  } else {
+    label = up ? `↑ Month-end +${totalEffect}%` : `↓ Early month ${totalEffect}%`
+  }
+
+  if (samples < 1 && spillover === 0) return null
+
   return (
-    <span style={{ background: up ? '#f0fdf4' : '#f9fafb', color: up ? '#166534' : '#6b7280', border: `1px solid ${up ? '#bbf7d0' : '#e5e7eb'}`, borderRadius: 20, padding: '3px 10px', fontSize: 12, fontWeight: 700, marginLeft: 6 }}>
-      {up ? '↑' : '↓'} {up ? 'Month-end' : 'Early month'} {up ? '+' : ''}{effect}%
+    <span style={{
+      background:  up ? '#f0fdf4' : '#f9fafb',
+      color:       up ? '#166534' : '#6b7280',
+      border:      `1px solid ${up ? '#bbf7d0' : '#e5e7eb'}`,
+      borderRadius: 20,
+      padding:     '3px 10px',
+      fontSize:    12,
+      fontWeight:  700,
+      marginLeft:  6,
+    }}>
+      {label}
     </span>
   )
 }
@@ -230,24 +344,21 @@ export default function PredictionsPage() {
   const { storeId: STORE_ID, ready: ctxReady } = useStoreContext() as { storeId: string; ready: boolean }
   const router = useRouter()
 
-  const [loading,       setLoading]       = useState(true)
-  const [history,       setHistory]       = useState<CashupRow[]>([])
-  const [weekPreds,     setWeekPreds]     = useState<(DayPrediction | null)[]>([])
-  const [accuracy,      setAccuracy]      = useState<AccuracyPoint[]>([])
-  const [todayPred,     setTodayPred]     = useState<DayPrediction | null>(null)
-  const [bestDay,       setBestDay]       = useState<DayPrediction | null>(null)
-  const [slowDay,       setSlowDay]       = useState<DayPrediction | null>(null)
-  const [trend4w,       setTrend4w]       = useState<number | null>(null)
-  const [accessDenied,  setAccessDenied]  = useState(false)
+  const [loading,        setLoading]        = useState(true)
+  const [history,        setHistory]        = useState<CashupRow[]>([])
+  const [weekPreds,      setWeekPreds]      = useState<(DayPrediction | null)[]>([])
+  const [accuracy,       setAccuracy]       = useState<AccuracyPoint[]>([])
+  const [todayPred,      setTodayPred]      = useState<DayPrediction | null>(null)
+  const [bestDay,        setBestDay]        = useState<DayPrediction | null>(null)
+  const [slowDay,        setSlowDay]        = useState<DayPrediction | null>(null)
+  const [trend4w,        setTrend4w]        = useState<number | null>(null)
+  const [accessDenied,   setAccessDenied]   = useState(false)
 
   /* Phase 2 */
-  const [todaySnap,     setTodaySnap]     = useState<SnapshotRow | null>(null)
-  const [phase2Pred,    setPhase2Pred]    = useState<number | null>(null)
-  const [ratioSamples,  setRatioSamples]  = useState(0)
+  const [todaySnap,      setTodaySnap]      = useState<SnapshotRow | null>(null)
+  const [phase2Pred,     setPhase2Pred]     = useState<number | null>(null)
+  const [ratioSamples,   setRatioSamples]   = useState(0)
   const [usingDomFilter, setUsingDomFilter] = useState(false)
-  const [usingUniversal, setUsingUniversal] = useState(false)
-  const [avgRatioState, setAvgRatioState] = useState<number | null>(null)
-  const [phase2CustPred, setPhase2CustPred] = useState<number | null>(null)
 
   const todayStr = new Date().toISOString().split('T')[0]
   const todayDow = new Date().getDay()
@@ -259,8 +370,15 @@ export default function PredictionsPage() {
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) { router.push('/login'); return }
 
-    // Role check intentionally removed: store_devices is a kiosk device table (no user_id).
-    // Predictions page is accessible to all authenticated web users.
+    const { data: device } = await supabase
+      .from('store_devices').select('role').eq('store_id', STORE_ID).eq('user_id', user.id).maybeSingle()
+    const userRole = device?.role || 'staff'
+    const { data: permRow } = await supabase
+      .from('store_role_permissions').select('permissions').eq('store_id', STORE_ID).eq('role', userRole).maybeSingle()
+    const perms: Record<string, boolean> = permRow?.permissions || {}
+    if (userRole !== 'manager' && userRole !== 'admin' && perms.performance === false) {
+      setAccessDenied(true); setLoading(false); return
+    }
 
     const since = new Date()
     since.setDate(since.getDate() - 100)
@@ -279,8 +397,8 @@ export default function PredictionsPage() {
         .order('snapshot_date', { ascending: false }),
     ])
 
-    const data  = (rows      || []).filter(r => r.cash_up_total > 0)
-    const snaps = (snapRows  || []).filter(s => s.sales_at_time > 0)
+    const data  = (rows     || []).filter(r => r.cash_up_total > 0)
+    const snaps = (snapRows || []).filter(s => s.sales_at_time > 0)
     setHistory(data)
 
     if (data.length === 0) { setLoading(false); return }
@@ -290,38 +408,13 @@ export default function PredictionsPage() {
     setTodaySnap(todaySnapshot)
 
     /* Phase 2 ratio */
-    const { avgRatio, ratioSamples: rs, usingDomFilter: domF, usingUniversal: uniF } = buildPhase2Ratio(data, snaps, todayStr, todayDow)
+    const { avgRatio, ratioSamples: rs, usingDomFilter: domF } = buildPhase2Ratio(data, snaps, todayStr, todayDow)
     setRatioSamples(rs)
     setUsingDomFilter(domF)
-    setUsingUniversal(uniF)
-    setAvgRatioState(avgRatio)
-    if (todaySnapshot) {
-      // Always prefer live ratio when we have enough samples; stored is fallback only.
-      const liveRatio = avgRatio && rs >= 2
-        ? Math.round(todaySnapshot.sales_at_time * avgRatio / 10) * 10
-        : null
-      setPhase2Pred(liveRatio ?? todaySnapshot.predicted_final)
-
-      // Customer ratio: same-DOW snapshot customer_count → cashup customer_count pairs
-      if (todaySnapshot.customer_count_at_time && todaySnapshot.customer_count_at_time > 0) {
-        const cashupMap = new Map(data.map(c => [c.cash_up_date, c.customer_count]))
-        const custPairs = snaps
-          .filter(s => s.snapshot_date !== todayStr && s.customer_count_at_time && s.customer_count_at_time > 0)
-          .map(s => {
-            const finalCust = cashupMap.get(s.snapshot_date)
-            if (!finalCust || finalCust <= 0) return null
-            const dow = new Date(s.snapshot_date + 'T12:00:00').getDay()
-            return { dow, ratio: finalCust / s.customer_count_at_time! }
-          })
-          .filter(Boolean) as { dow: number; ratio: number }[]
-        const sameDowCust = custPairs.filter(p => p.dow === todayDow)
-        const allCust     = custPairs
-        const custRatioPairs = sameDowCust.length >= 2 ? sameDowCust : allCust.length >= 2 ? allCust : []
-        if (custRatioPairs.length >= 2) {
-          const avgCustRatio = custRatioPairs.reduce((s, p) => s + p.ratio, 0) / custRatioPairs.length
-          setPhase2CustPred(Math.round(todaySnapshot.customer_count_at_time * avgCustRatio))
-        }
-      }
+    if (todaySnapshot && todaySnapshot.predicted_final) {
+      setPhase2Pred(todaySnapshot.predicted_final)
+    } else if (todaySnapshot && avgRatio) {
+      setPhase2Pred(Math.round(todaySnapshot.sales_at_time * avgRatio / 10) * 10)
     }
 
     /* predictions for each DOW using next occurrence of that day */
@@ -341,10 +434,10 @@ export default function PredictionsPage() {
     }
 
     /* 4-week trend */
-    const fourWMs  = 28 * 24 * 60 * 60 * 1000
-    const now      = Date.now()
-    const last4w   = data.filter(r => now - new Date(r.cash_up_date + 'T12:00:00').getTime() < fourWMs)
-    const prior4w  = data.filter(r => { const ms = now - new Date(r.cash_up_date + 'T12:00:00').getTime(); return ms >= fourWMs && ms < 2 * fourWMs })
+    const fourWMs = 28 * 24 * 60 * 60 * 1000
+    const now     = Date.now()
+    const last4w  = data.filter(r => now - new Date(r.cash_up_date + 'T12:00:00').getTime() < fourWMs)
+    const prior4w = data.filter(r => { const ms = now - new Date(r.cash_up_date + 'T12:00:00').getTime(); return ms >= fourWMs && ms < 2 * fourWMs })
     if (last4w.length > 0 && prior4w.length > 0) {
       const avg4 = last4w.reduce((s, r)  => s + r.cash_up_total, 0) / last4w.length
       const avgP = prior4w.reduce((s, r) => s + r.cash_up_total, 0) / prior4w.length
@@ -379,30 +472,6 @@ export default function PredictionsPage() {
     : null
 
   const todayCat = getDomCat(todayStr)
-
-  // Blend weights:
-  // - stored predicted_final from snapshot page → use 100% (most accurate: today's sales + ratios)
-  // - same-DOW runtime ratio samples → blend linearly up to 100% at 8 samples
-  // - universal cross-day ratio fallback → blend up to 50% max (less specific but beats ignoring snapshot)
-  const hasStoredSnapPred = !!(todaySnap?.predicted_final)
-  // Conservative blend: live ratio capped at 40% (same-DOW) or 20% (universal).
-  // Phase 1 (historical pattern) always retains at least 60% influence.
-  const hasLiveRatio = ratioSamples >= 2 && !!avgRatioState
-  const phase2BlendWeight = !todaySnap
-    ? 0
-    : hasLiveRatio
-      ? usingUniversal
-        ? Math.min(0.2, ratioSamples * 0.04)   // cross-day: 4% per sample, max 20%
-        : Math.min(0.4, ratioSamples * 0.08)   // same-DOW:  8% per sample, max 40%
-      : (hasStoredSnapPred ? 0.15 : 0)          // stored only: modest 15% nudge
-  const finalPred = todayPred
-    ? (phase2Pred && phase2BlendWeight > 0
-        ? Math.round((todayPred.mid * (1 - phase2BlendWeight) + phase2Pred * phase2BlendWeight) / 10) * 10
-        : todayPred.mid)
-    : null
-  const snapshotPacing = (phase2Pred && todayPred)
-    ? Math.round((phase2Pred / todayPred.mid - 1) * 100)
-    : null
 
   return (
     <div style={{ minHeight: '100vh', background: '#f0f4f0', fontFamily: 'system-ui, sans-serif', color: '#111' }}>
@@ -447,53 +516,29 @@ export default function PredictionsPage() {
           </div>
         ) : (
           <>
-            {/* ── Snapshot status strip ── */}
+            {/* ── Phase 2 snapshot card ── */}
             {phase2Pred ? (
-              <div style={{ background: '#f0fdf4', border: '1.5px solid #86efac', borderRadius: 14, padding: '12px 20px', marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
-                <div style={{ fontSize: 13, color: '#166534', fontWeight: 600 }}>
-                  📸 Snapshot at {todaySnap!.snapshot_time} · {cur(todaySnap!.sales_at_time)} trading so far
-                  {phase2BlendWeight > 0 ? (
-                    hasStoredSnapPred && !usingUniversal ? (
-                      <span style={{ marginLeft: 8 }}>
-                        · snapshot-based prediction
-                        {snapshotPacing !== null && (
-                          <span style={{ marginLeft: 6, fontWeight: 700, color: snapshotPacing >= 0 ? '#15803d' : '#6b7280' }}>
-                            {snapshotPacing >= 0 ? `▲ +${snapshotPacing}%` : `▼ ${snapshotPacing}%`} vs baseline
-                          </span>
-                        )}
+              <div style={{ background: 'linear-gradient(135deg, #f0fdf4, #dcfce7)', borderRadius: 20, border: '2px solid #86efac', padding: '24px 28px', marginBottom: 28, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 16 }}>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: '#166534', textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 4 }}>
+                    🔮 Phase 2 — Refined prediction
+                  </div>
+                  <div style={{ fontSize: 42, fontWeight: 900, color: '#166534', letterSpacing: '-1px', lineHeight: 1 }}>{cur(phase2Pred)}</div>
+                  <div style={{ fontSize: 13, color: '#16a34a', marginTop: 6 }}>
+                    Based on {cur(todaySnap!.sales_at_time)} at {todaySnap!.snapshot_time} · {ratioSamples} {usingDomFilter ? `${getDomCat(todayStr)}-month ` : ''}{DOW_FULL[todayDow]} ratio sample{ratioSamples !== 1 ? 's' : ''}{!usingDomFilter && ratioSamples > 0 ? ' (all month periods — building DOM data)' : ''}
+                    {todayPred && (
+                      <span style={{ marginLeft: 8, color: phase2Pred > todayPred.mid ? '#15803d' : '#6b7280', fontWeight: 700 }}>
+                        {phase2Pred > todayPred.mid ? `▲ +${Math.round((phase2Pred/todayPred.mid-1)*100)}%` : `▼ ${Math.round((phase2Pred/todayPred.mid-1)*100)}%`} vs baseline
                       </span>
-                    ) : usingUniversal ? (
-                      <span style={{ marginLeft: 8 }}>
-                        · blended {Math.round(phase2BlendWeight * 100)}% with snapshot ({ratioSamples} cross-day ratio{ratioSamples !== 1 ? 's' : ''}, building {DOW_FULL[todayDow]} data)
-                        {snapshotPacing !== null && (
-                          <span style={{ marginLeft: 6, fontWeight: 700, color: snapshotPacing >= 0 ? '#15803d' : '#6b7280' }}>
-                            {snapshotPacing >= 0 ? `▲ +${snapshotPacing}%` : `▼ ${snapshotPacing}%`} vs baseline
-                          </span>
-                        )}
-                      </span>
-                    ) : (
-                      <span style={{ marginLeft: 8 }}>
-                        · blended with {ratioSamples} {usingDomFilter ? `${getDomCat(todayStr)}-month ` : ''}{DOW_FULL[todayDow]} ratio sample{ratioSamples !== 1 ? 's' : ''} ({Math.round(phase2BlendWeight * 100)}% weight)
-                      </span>
-                    )
-                  ) : (
-                    <>
-                      {snapshotPacing !== null && (
-                        <span style={{ marginLeft: 8, fontWeight: 700, color: snapshotPacing >= 0 ? '#15803d' : '#6b7280' }}>
-                          {snapshotPacing >= 0 ? `▲ +${snapshotPacing}%` : `▼ ${snapshotPacing}%`} vs baseline
-                        </span>
-                      )}
-                      <span style={{ marginLeft: 8, color: '#6b7280', fontWeight: 400 }}>· ratio data building</span>
-                    </>
-                  )}
+                    )}
+                  </div>
                 </div>
                 <button onClick={() => router.push('/predictions/snapshot')}
-                  style={{ background: '#dcfce7', color: '#166534', border: '1.5px solid #86efac', borderRadius: 10, padding: '7px 14px', cursor: 'pointer', fontWeight: 700, fontSize: 13, fontFamily: 'inherit' }}>
-                  Update →
+                  style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: 12, padding: '10px 20px', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>
+                  Update snapshot →
                 </button>
               </div>
             ) : (
-              /* no snapshot yet — prompt */
               <div onClick={() => router.push('/predictions/snapshot')}
                 style={{ background: '#fffbeb', borderRadius: 20, border: '2px solid #fde68a', padding: '20px 28px', marginBottom: 28, display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer', flexWrap: 'wrap', gap: 12 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
@@ -517,47 +562,19 @@ export default function PredictionsPage() {
                 <div style={{ background: '#fff', borderRadius: 24, padding: '32px', border: '1.5px solid #e8f0e8', boxShadow: '0 4px 24px rgba(0,0,0,0.06)' }}>
                   <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: 20 }}>
                     <div>
-                      <div style={{ fontSize: 13, color: '#6b7280', fontWeight: 600, marginBottom: 6 }}>
-                        {phase2BlendWeight > 0 ? "Today's refined forecast" : "Today's forecast"}
-                      </div>
-                      <div style={{ fontSize: 48, fontWeight: 900, color: PRIMARY, lineHeight: 1, letterSpacing: '-1px' }}>{cur(finalPred ?? todayPred.mid)}</div>
-                      {phase2BlendWeight > 0 && (
-                        <div style={{ fontSize: 12, color: '#6b7280', marginTop: 4 }}>
-                          {hasStoredSnapPred && !usingUniversal
-                            ? 'Refined with today\'s snapshot sales'
-                            : `${Math.round(phase2BlendWeight * 100)}% snapshot · ${Math.round((1 - phase2BlendWeight) * 100)}% historical pattern`
-                          }
-                        </div>
-                      )}
+                      <div style={{ fontSize: 13, color: '#6b7280', fontWeight: 600, marginBottom: 6 }}>Weekday baseline prediction</div>
+                      <div style={{ fontSize: 48, fontWeight: 900, color: PRIMARY, lineHeight: 1, letterSpacing: '-1px' }}>{cur(todayPred.mid)}</div>
                       <div style={{ fontSize: 15, color: '#9ca3af', marginTop: 6 }}>Range: {cur(todayPred.min)} — {cur(todayPred.max)}</div>
                       <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                         <ConfPill pct={todayPred.confidence} />
-                        <DomTag effect={todayPred.domEffect} samples={todayPred.domSamples} />
+                        <DomTag effect={todayPred.domEffect} samples={todayPred.domSamples} cat={todayPred.domCat} spillover={todayPred.spilloverBoost} />
                         <span style={{ fontSize: 12, color: '#9ca3af' }}>based on {todayPred.samples} previous {DOW_FULL[todayDow]}s</span>
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-                      {todaySnap && (
-                        <div style={{ background: '#f0fdf4', borderRadius: 16, padding: '16px 20px', minWidth: 120, border: '1px solid #bbf7d0' }}>
-                          <div style={{ fontSize: 11, color: '#166534', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>📸 {todaySnap.snapshot_time} Sales</div>
-                          <div style={{ fontSize: 24, fontWeight: 900, color: '#166534' }}>{cur(todaySnap.sales_at_time)}</div>
-                          <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2 }}>captured at {todaySnap.snapshot_time}</div>
-                        </div>
-                      )}
-                      <div style={{ background: todaySnap?.customer_count_at_time ? '#f0fdf4' : '#f8faf8', borderRadius: 16, padding: '16px 20px', minWidth: 120, border: todaySnap?.customer_count_at_time ? '1px solid #bbf7d0' : undefined }}>
-                        <div style={{ fontSize: 11, color: todaySnap?.customer_count_at_time ? '#166534' : '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>
-                          {todaySnap?.customer_count_at_time ? '👥 Customers' : 'Customers'}
-                        </div>
-                        <div style={{ fontSize: 28, fontWeight: 900, color: todaySnap?.customer_count_at_time ? '#166534' : undefined }}>
-                          ~{phase2CustPred ?? todayPred.customers}
-                        </div>
-                        {todaySnap?.customer_count_at_time ? (
-                          <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2 }}>
-                            {todaySnap.customer_count_at_time} at {todaySnap.snapshot_time} · projected
-                          </div>
-                        ) : (
-                          <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 2 }}>historical avg</div>
-                        )}
+                      <div style={{ background: '#f8faf8', borderRadius: 16, padding: '16px 20px', minWidth: 120 }}>
+                        <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Customers</div>
+                        <div style={{ fontSize: 28, fontWeight: 900 }}>~{todayPred.customers}</div>
                       </div>
                       <div style={{ background: '#f8faf8', borderRadius: 16, padding: '16px 20px', minWidth: 120 }}>
                         <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Avg Ticket</div>
@@ -574,17 +591,22 @@ export default function PredictionsPage() {
                   <div style={{ marginTop: 24 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#9ca3af', marginBottom: 4 }}>
                       <span>{cur(todayPred.min)}</span>
-                      <span style={{ fontWeight: 700, color: PRIMARY }}>Most likely: {cur(finalPred ?? todayPred.mid)}</span>
+                      <span style={{ fontWeight: 700, color: PRIMARY }}>Most likely: {cur(todayPred.mid)}</span>
                       <span>{cur(todayPred.max)}</span>
                     </div>
                     <RangeBar min={todayPred.min} mid={todayPred.mid} max={todayPred.max} globalMax={todayPred.max * 1.1} />
                   </div>
                   {/* DOM context note */}
-                  {todayPred.domSamples >= 2 && Math.abs(todayPred.domEffect) > 2 && (
-                    <div style={{ marginTop: 16, padding: '10px 14px', background: todayPred.domEffect > 0 ? '#f0fdf4' : '#f9fafb', borderRadius: 10, fontSize: 13, color: todayPred.domEffect > 0 ? '#166534' : '#6b7280', border: `1px solid ${todayPred.domEffect > 0 ? '#bbf7d0' : '#e5e7eb'}` }}>
-                      {todayPred.domEffect > 0
-                        ? `📅 Month-end effect: historically ${DOW_FULL[todayDow]}s in the last 10 days of the month trade ${todayPred.domEffect}% above average.`
-                        : `📅 Early-month pattern: historically ${DOW_FULL[todayDow]}s in the first 10 days trade ${Math.abs(todayPred.domEffect)}% below average.`
+                  {(todayPred.domSamples >= 1 || todayPred.spilloverBoost > 0) &&
+                   Math.abs(todayPred.domEffect + todayPred.spilloverBoost) > 2 && (
+                    <div style={{ marginTop: 16, padding: '10px 14px', background: todayPred.domEffect + todayPred.spilloverBoost > 0 ? '#f0fdf4' : '#f9fafb', borderRadius: 10, fontSize: 13, color: todayPred.domEffect + todayPred.spilloverBoost > 0 ? '#166534' : '#6b7280', border: `1px solid ${todayPred.domEffect + todayPred.spilloverBoost > 0 ? '#bbf7d0' : '#e5e7eb'}` }}>
+                      {todayPred.domCat === 'payday'
+                        ? `💳 Payday zone: ${DOW_FULL[todayDow]}s in the 25–31 window historically trade ${todayPred.domEffect + todayPred.spilloverBoost}% above average. Weekend-proximity spillover is included.`
+                        : todayPred.spilloverBoost > 0
+                          ? `📅 Payday spillover: this ${DOW_FULL[todayDow]} is adjacent to a month-end payday landing on a weekend (+${todayPred.spilloverBoost}% estimated).`
+                          : todayPred.domEffect > 0
+                            ? `📅 Month-end effect: historically ${DOW_FULL[todayDow]}s in the last 10 days of the month trade ${todayPred.domEffect}% above average.`
+                            : `📅 Early-month pattern: historically ${DOW_FULL[todayDow]}s in the first 10 days trade ${Math.abs(todayPred.domEffect)}% below average.`
                       }
                     </div>
                   )}
@@ -610,21 +632,22 @@ export default function PredictionsPage() {
                       <div style={{ fontSize: 11, color: '#9ca3af' }}>No data</div>
                     </div>
                   )
+                  const totalEffect = pred.domEffect + pred.spilloverBoost
                   return (
                     <div key={dow} style={{ background: isToday ? PRIMARY : '#fff', borderRadius: 16, padding: '16px 12px', textAlign: 'center', border: `1.5px solid ${isToday ? PRIMARY : '#e8f0e8'}`, boxShadow: isToday ? '0 4px 20px rgba(26,92,56,0.25)' : 'none' }}>
                       <div style={{ fontSize: 13, fontWeight: 800, color: isToday ? '#fff' : '#111', marginBottom: 2 }}>{DOW[dow]}</div>
                       {isToday && <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.7)', marginBottom: 6, fontWeight: 600 }}>TODAY</div>}
                       {!isToday && <div style={{ marginBottom: 6 }} />}
-                      <div style={{ fontSize: 15, fontWeight: 900, color: isToday ? '#fff' : PRIMARY }}>{cur(isToday && finalPred ? finalPred : pred.mid)}</div>
-                      <div style={{ fontSize: 11, color: isToday ? 'rgba(255,255,255,0.65)' : '#9ca3af', marginTop: 2 }}>~{isToday && phase2CustPred ? phase2CustPred : pred.customers} cust</div>
+                      <div style={{ fontSize: 15, fontWeight: 900, color: isToday ? '#fff' : PRIMARY }}>{cur(pred.mid)}</div>
+                      <div style={{ fontSize: 11, color: isToday ? 'rgba(255,255,255,0.65)' : '#9ca3af', marginTop: 2 }}>~{pred.customers} cust</div>
                       <RangeBar min={pred.min} mid={pred.mid} max={pred.max} globalMax={globalMax} />
                       <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3 }}>
                         <span style={{ fontSize: 10, background: isToday ? 'rgba(255,255,255,0.15)' : '#f0f4f0', color: isToday ? '#fff' : '#6b7280', borderRadius: 20, padding: '2px 7px', fontWeight: 700 }}>
                           {pred.confidence}%
                         </span>
-                        {pred.domSamples >= 2 && Math.abs(pred.domEffect) > 2 && (
-                          <span style={{ fontSize: 9, color: isToday ? 'rgba(255,255,255,0.8)' : (pred.domEffect > 0 ? '#16a34a' : '#9ca3af'), fontWeight: 700 }}>
-                            {pred.domEffect > 0 ? `↑ +${pred.domEffect}%` : `↓ ${pred.domEffect}%`}
+                        {Math.abs(totalEffect) > 2 && (
+                          <span style={{ fontSize: 9, color: isToday ? 'rgba(255,255,255,0.8)' : (totalEffect > 0 ? '#16a34a' : '#9ca3af'), fontWeight: 700 }}>
+                            {totalEffect > 0 ? `↑ +${totalEffect}%` : `↓ ${totalEffect}%`}
                           </span>
                         )}
                       </div>
@@ -677,35 +700,24 @@ export default function PredictionsPage() {
                     ))}
                   </div>
                   {accuracy.map((pt, i) => {
-                    const good     = pt.errorPct <= 10
-                    const ok       = pt.errorPct <= 20
-                    const custDiff = pt.actualCustomers && pt.predictedCustomers
-                      ? pt.actualCustomers - pt.predictedCustomers : null
-                    const custGood = custDiff !== null && Math.abs(custDiff) <= Math.round(pt.predictedCustomers * 0.1)
+                    const good = pt.errorPct <= 10
+                    const ok   = pt.errorPct <= 20
                     return (
-                      <div key={i} style={{ padding: '14px 24px', borderBottom: i < accuracy.length - 1 ? '1px solid #f0f4f0' : 'none' }}>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', alignItems: 'center' }}>
+                      <div key={i} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', padding: '14px 24px', borderBottom: i < accuracy.length - 1 ? '1px solid #f0f4f0' : 'none', alignItems: 'center' }}>
+                        <div>
                           <div style={{ fontSize: 13, color: '#6b7280' }}>{pt.label}</div>
-                          <div style={{ fontSize: 13, fontWeight: 600 }}>{cur(pt.predicted)}</div>
-                          <div style={{ fontSize: 13, fontWeight: 700 }}>{cur(pt.actual)}</div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                            <span style={{ fontSize: 13, fontWeight: 700, color: good ? '#16a34a' : ok ? '#d97706' : '#dc2626' }}>{pt.errorPct}% off</span>
-                            <span style={{ fontSize: 11, background: good ? '#dcfce7' : ok ? '#fef3c7' : '#fee2e2', color: good ? '#166534' : ok ? '#92400e' : '#991b1b', borderRadius: 20, padding: '2px 8px', fontWeight: 700 }}>
-                              {good ? '✓ Good' : ok ? '~ Fair' : '\u00d7 Wide'}
-                            </span>
-                          </div>
+                          {pt.isPhase2 && (
+                            <span style={{ fontSize: 10, background: '#eff6ff', color: '#1d4ed8', borderRadius: 4, padding: '1px 5px', fontWeight: 700 }}>P2</span>
+                          )}
                         </div>
-                        {pt.actualCustomers > 0 && (
-                          <div style={{ marginTop: 4, fontSize: 11, color: '#9ca3af', display: 'flex', gap: 10 }}>
-                            <span>&#128101; ~{pt.predictedCustomers} predicted</span>
-                            <span style={{ color: '#6b7280', fontWeight: 600 }}>{pt.actualCustomers} actual</span>
-                            {custDiff !== null && (
-                              <span style={{ color: custGood ? '#16a34a' : '#d97706', fontWeight: 700 }}>
-                                {custDiff >= 0 ? `+${custDiff}` : custDiff}
-                              </span>
-                            )}
-                          </div>
-                        )}
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>{cur(pt.predicted)}</div>
+                        <div style={{ fontSize: 13, fontWeight: 700 }}>{cur(pt.actual)}</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span style={{ fontSize: 13, fontWeight: 700, color: good ? '#16a34a' : ok ? '#d97706' : '#dc2626' }}>{pt.errorPct}% off</span>
+                          <span style={{ fontSize: 11, background: good ? '#dcfce7' : ok ? '#fef3c7' : '#fee2e2', color: good ? '#166534' : ok ? '#92400e' : '#991b1b', borderRadius: 20, padding: '2px 8px', fontWeight: 700 }}>
+                            {good ? '✓ Good' : ok ? '~ Fair' : '× Wide'}
+                          </span>
+                        </div>
                       </div>
                     )
                   })}
@@ -714,6 +726,7 @@ export default function PredictionsPage() {
                   <div style={{ marginTop: 12, fontSize: 13, color: '#6b7280', textAlign: 'right' }}>
                     Overall accuracy: <strong style={{ color: avgAccuracy >= 85 ? '#16a34a' : avgAccuracy >= 70 ? '#d97706' : '#dc2626' }}>{avgAccuracy}%</strong>
                     {' '}— model improves as more cash-ups are captured.
+                    {accuracy.some(a => a.isPhase2) && <span style={{ marginLeft: 8, color: '#1d4ed8', fontWeight: 600 }}> · P2 = Phase 2 snapshot used</span>}
                   </div>
                 )}
               </div>
@@ -727,6 +740,7 @@ export default function PredictionsPage() {
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12 }}>
                 {weekPreds.map((pred, dow) => {
                   if (!pred) return null
+                  const totalEffect = pred.domEffect + pred.spilloverBoost
                   return (
                     <div key={dow} style={{ background: '#fff', borderRadius: 16, padding: '20px 24px', border: '1.5px solid #e8f0e8', display: 'flex', alignItems: 'center', gap: 16 }}>
                       <div style={{ width: 48, height: 48, borderRadius: 14, background: dow === todayDow ? PRIMARY : '#f0f4f0', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
@@ -736,9 +750,9 @@ export default function PredictionsPage() {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                           <span style={{ fontSize: 16, fontWeight: 800 }}>{cur(pred.mid)}</span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                            {pred.domSamples >= 2 && Math.abs(pred.domEffect) > 2 && (
-                              <span style={{ fontSize: 11, color: pred.domEffect > 0 ? '#16a34a' : '#9ca3af', fontWeight: 700 }}>
-                                {pred.domEffect > 0 ? `↑ +${pred.domEffect}%` : `↓ ${pred.domEffect}%`}
+                            {Math.abs(totalEffect) > 2 && (
+                              <span style={{ fontSize: 11, color: totalEffect > 0 ? '#16a34a' : '#9ca3af', fontWeight: 700 }}>
+                                {totalEffect > 0 ? `↑ +${totalEffect}%` : `↓ ${totalEffect}%`}
                               </span>
                             )}
                             <span style={{ fontSize: 12, color: '#9ca3af' }}>{pred.samples} pts</span>
@@ -754,7 +768,7 @@ export default function PredictionsPage() {
             </div>
 
             <div style={{ padding: '14px 20px', background: '#fffbeb', borderRadius: 14, border: '1.5px solid #fde68a', fontSize: 13, color: '#92400e', lineHeight: 1.6 }}>
-              <strong>How this works:</strong> Phase 1 uses weighted weekday averages + day-of-month adjustments (early/mid/month-end). Phase 2 activates when you submit a 15:00 snapshot — the model learns your store's afternoon-to-close ratio and refines the same-day prediction automatically.
+              <strong>How this works:</strong> Phase 1 uses weighted weekday averages + 4-zone day-of-month adjustments (early/mid/pre-payday/payday 25–31) with payday-weekend spillover logic for when the 25th or month-end falls on a weekend. Phase 2 activates when you submit a 15:00 snapshot — the model learns your store&apos;s afternoon-to-close ratio and refines the same-day prediction automatically.
             </div>
           </>
         )}
