@@ -602,116 +602,127 @@ export default function PredictionsPage() {
           </div>
         ) : (
           <>
-            {/* ── Phase 2 snapshot card ── */}
-            {phase2Pred ? (
-              <div style={{ background: 'linear-gradient(135deg, #f0fdf4, #dcfce7)', borderRadius: 20, border: '2px solid #86efac', padding: '24px 28px', marginBottom: 28, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 16 }}>
-                <div>
-                  <div style={{ fontSize: 12, fontWeight: 700, color: '#166534', textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 4 }}>
-                    🔮 Phase 2 — Refined prediction
-                  </div>
-                  <div style={{ fontSize: 42, fontWeight: 900, color: '#166534', letterSpacing: '-1px', lineHeight: 1 }}>{cur(phase2Pred)}</div>
-                  <div style={{ fontSize: 13, color: '#16a34a', marginTop: 6 }}>
-                    {phase2Method === 'linear' ? (
-                      <>
-                        Based on {cur(todaySnap!.sales_at_time)} at {todaySnap!.snapshot_time.substring(0,5)}
-                        {' · '}<strong>{linearPct}% of trading day elapsed</strong> → linear projection
-                        {' · '}<span style={{ color: '#d97706' }}>
-                          Building ratio data ({ratioSamples} time-matched sample{ratioSamples !== 1 ? 's' : ''} — need 2+)
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        Based on {cur(todaySnap!.sales_at_time)} at {todaySnap!.snapshot_time.substring(0,5)}
-                        {' · '}{ratioSamples} {usingDomFilter ? `${getDomCat(todayStr)}-zone ` : ''}{DOW_FULL[todayDow]} ratio sample{ratioSamples !== 1 ? 's' : ''}
-                        {!usingDomFilter ? ' (all zones — building DOM data)' : ''}
-                      </>
-                    )}
-                    {todayPred && phase2Pred && (
-                      <span style={{ marginLeft: 8, color: phase2Pred > todayPred.mid ? '#15803d' : '#6b7280', fontWeight: 700 }}>
-                        {phase2Pred > todayPred.mid ? `▲ +${Math.round((phase2Pred/todayPred.mid-1)*100)}%` : `▼ ${Math.round((phase2Pred/todayPred.mid-1)*100)}%`} vs baseline
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <button onClick={() => router.push('/predictions/snapshot')}
-                  style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: 12, padding: '10px 20px', cursor: 'pointer', fontWeight: 700, fontSize: 14, fontFamily: 'inherit' }}>
-                  Update snapshot →
-                </button>
-              </div>
-            ) : (
-              <div onClick={() => router.push('/predictions/snapshot')}
-                style={{ background: '#fffbeb', borderRadius: 20, border: '2px solid #fde68a', padding: '20px 28px', marginBottom: 28, display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer', flexWrap: 'wrap', gap: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-                  <div style={{ fontSize: 36 }}>📸</div>
-                  <div>
-                    <div style={{ fontSize: 15, fontWeight: 800, color: '#92400e' }}>Take your 15:00 Snapshot</div>
-                    <div style={{ fontSize: 13, color: '#b45309', marginTop: 2 }}>Enter your running sales total to get a refined same-day prediction</div>
-                  </div>
-                </div>
-                <span style={{ fontSize: 13, fontWeight: 700, color: '#d97706' }}>Open →</span>
-              </div>
-            )}
-
-            {/* ── Today's forecast ── */}
+            {/* ── Today's forecast (single unified card) ── */}
             <div style={{ marginBottom: 32 }}>
               <h2 style={{ fontSize: 15, fontWeight: 800, color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 16 }}>
                 Today — {DOW_FULL[todayDow]}
               </h2>
 
-              {todayPred ? (
-                <div style={{ background: '#fff', borderRadius: 24, padding: '32px', border: '1.5px solid #e8f0e8', boxShadow: '0 4px 24px rgba(0,0,0,0.06)' }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: 20 }}>
-                    <div>
-                      <div style={{ fontSize: 13, color: '#6b7280', fontWeight: 600, marginBottom: 6 }}>Weekday baseline prediction</div>
-                      <div style={{ fontSize: 48, fontWeight: 900, color: PRIMARY, lineHeight: 1, letterSpacing: '-1px' }}>{cur(todayPred.mid)}</div>
-                      <div style={{ fontSize: 15, color: '#9ca3af', marginTop: 6 }}>Range: {cur(todayPred.min)} — {cur(todayPred.max)}</div>
-                      <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                        <ConfPill pct={todayPred.confidence} />
-                        <DomTag effect={todayPred.domEffect} samples={todayPred.domSamples} cat={todayPred.domCat} spillover={todayPred.spilloverBoost} />
-                        <span style={{ fontSize: 12, color: '#9ca3af' }}>based on {todayPred.samples} previous {DOW_FULL[todayDow]}s</span>
+              {todayPred ? (() => {
+                // The authoritative prediction: Phase 2 if snapshot submitted, else Phase 1
+                const activePred   = phase2Pred ?? todayPred.mid
+                const hasSnapshot  = !!phase2Pred
+                const baselinePred = todayPred.mid
+
+                return (
+                  <div style={{ background: '#fff', borderRadius: 24, border: `2px solid ${hasSnapshot ? '#86efac' : '#e8f0e8'}`, boxShadow: '0 4px 24px rgba(0,0,0,0.06)', overflow: 'hidden' }}>
+
+                    {/* Snapshot status bar — full width across the top */}
+                    {hasSnapshot ? (
+                      <div style={{ background: 'linear-gradient(90deg, #f0fdf4, #dcfce7)', borderBottom: '1px solid #bbf7d0', padding: '10px 28px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <div style={{ fontSize: 12, color: '#166534', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span>📸 15:00 snapshot recorded · {cur(todaySnap!.sales_at_time)} at {todaySnap!.snapshot_time.substring(0,5)}</span>
+                          {phase2Method === 'linear'
+                            ? <span style={{ color: '#d97706', fontWeight: 600 }}>⏱ {linearPct}% of day elapsed → linear projection (need 2+ samples for ratio)</span>
+                            : <span style={{ color: '#16a34a', fontWeight: 600 }}>✓ {ratioSamples} time-matched ratio sample{ratioSamples !== 1 ? 's' : ''}</span>
+                          }
+                        </div>
+                        <button onClick={() => router.push('/predictions/snapshot')}
+                          style={{ background: '#16a34a', color: '#fff', border: 'none', borderRadius: 8, padding: '5px 14px', cursor: 'pointer', fontWeight: 700, fontSize: 12, fontFamily: 'inherit' }}>
+                          Update →
+                        </button>
                       </div>
-                    </div>
-                    <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
-                      <div style={{ background: '#f8faf8', borderRadius: 16, padding: '16px 20px', minWidth: 120 }}>
-                        <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Customers</div>
-                        <div style={{ fontSize: 28, fontWeight: 900 }}>~{todayPred.customers}</div>
+                    ) : (
+                      <div onClick={() => router.push('/predictions/snapshot')}
+                        style={{ background: '#fffbeb', borderBottom: '1px solid #fde68a', padding: '10px 28px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', cursor: 'pointer', flexWrap: 'wrap', gap: 8 }}>
+                        <span style={{ fontSize: 12, color: '#92400e', fontWeight: 700 }}>📸 Submit your 15:00 snapshot to refine today&apos;s prediction with live sales data</span>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: '#d97706' }}>Open →</span>
                       </div>
-                      <div style={{ background: '#f8faf8', borderRadius: 16, padding: '16px 20px', minWidth: 120 }}>
-                        <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Avg Ticket</div>
-                        <div style={{ fontSize: 28, fontWeight: 900 }}>{cur(todayPred.avgTicket)}</div>
+                    )}
+
+                    <div style={{ padding: '28px 32px' }}>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', flexWrap: 'wrap', gap: 20 }}>
+                        <div>
+                          {/* Single authoritative prediction number */}
+                          <div style={{ fontSize: 12, color: hasSnapshot ? '#166534' : '#6b7280', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 6 }}>
+                            {hasSnapshot ? (phase2Method === 'ratio' ? '🔮 Refined prediction' : '🔮 Live estimate') : '🔮 Today\'s prediction'}
+                          </div>
+                          <div style={{ fontSize: 52, fontWeight: 900, color: hasSnapshot ? '#166534' : PRIMARY, lineHeight: 1, letterSpacing: '-1px' }}>
+                            {cur(activePred)}
+                          </div>
+
+                          {/* Show baseline as small reference when snapshot overrides */}
+                          {hasSnapshot && (
+                            <div style={{ fontSize: 13, color: '#9ca3af', marginTop: 6 }}>
+                              Morning baseline: {cur(baselinePred)}
+                              {activePred !== baselinePred && (
+                                <span style={{ marginLeft: 8, fontWeight: 700, color: activePred > baselinePred ? '#16a34a' : '#dc2626' }}>
+                                  {activePred > baselinePred
+                                    ? `▲ +${Math.round((activePred/baselinePred-1)*100)}% above baseline`
+                                    : `▼ ${Math.round((activePred/baselinePred-1)*100)}% below baseline`}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
+                          {!hasSnapshot && (
+                            <div style={{ fontSize: 15, color: '#9ca3af', marginTop: 6 }}>Range: {cur(todayPred.min)} — {cur(todayPred.max)}</div>
+                          )}
+
+                          <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                            <ConfPill pct={todayPred.confidence} />
+                            <DomTag effect={todayPred.domEffect} samples={todayPred.domSamples} cat={todayPred.domCat} spillover={todayPred.spilloverBoost} />
+                            <span style={{ fontSize: 12, color: '#9ca3af' }}>based on {todayPred.samples} previous {DOW_FULL[todayDow]}s</span>
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+                          <div style={{ background: '#f8faf8', borderRadius: 16, padding: '16px 20px', minWidth: 120 }}>
+                            <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Customers</div>
+                            <div style={{ fontSize: 28, fontWeight: 900 }}>~{todayPred.customers}</div>
+                          </div>
+                          <div style={{ background: '#f8faf8', borderRadius: 16, padding: '16px 20px', minWidth: 120 }}>
+                            <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>Avg Ticket</div>
+                            <div style={{ fontSize: 28, fontWeight: 900 }}>{cur(todayPred.avgTicket)}</div>
+                          </div>
+                          {trend4w !== null && (
+                            <div style={{ background: trend4w >= 0 ? '#f0fdf4' : '#fef2f2', borderRadius: 16, padding: '16px 20px', minWidth: 120 }}>
+                              <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>4-Week Trend</div>
+                              <div style={{ fontSize: 28, fontWeight: 900, color: trend4w >= 0 ? '#16a34a' : '#dc2626' }}>{trend4w > 0 ? '+' : ''}{trend4w}%</div>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                      {trend4w !== null && (
-                        <div style={{ background: trend4w >= 0 ? '#f0fdf4' : '#fef2f2', borderRadius: 16, padding: '16px 20px', minWidth: 120 }}>
-                          <div style={{ fontSize: 11, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>4-Week Trend</div>
-                          <div style={{ fontSize: 28, fontWeight: 900, color: trend4w >= 0 ? '#16a34a' : '#dc2626' }}>{trend4w > 0 ? '+' : ''}{trend4w}%</div>
+
+                      {!hasSnapshot && (
+                        <div style={{ marginTop: 20 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#9ca3af', marginBottom: 4 }}>
+                            <span>{cur(todayPred.min)}</span>
+                            <span style={{ fontWeight: 700, color: PRIMARY }}>Most likely: {cur(todayPred.mid)}</span>
+                            <span>{cur(todayPred.max)}</span>
+                          </div>
+                          <RangeBar min={todayPred.min} mid={todayPred.mid} max={todayPred.max} globalMax={todayPred.max * 1.1} />
+                        </div>
+                      )}
+
+                      {/* DOM context note */}
+                      {(todayPred.domSamples >= 1 || todayPred.spilloverBoost > 0) &&
+                       Math.abs(todayPred.domEffect + todayPred.spilloverBoost) > 2 && (
+                        <div style={{ marginTop: 16, padding: '10px 14px', background: todayPred.domEffect + todayPred.spilloverBoost > 0 ? '#f0fdf4' : '#f9fafb', borderRadius: 10, fontSize: 13, color: todayPred.domEffect + todayPred.spilloverBoost > 0 ? '#166534' : '#6b7280', border: `1px solid ${todayPred.domEffect + todayPred.spilloverBoost > 0 ? '#bbf7d0' : '#e5e7eb'}` }}>
+                          {todayPred.domCat === 'payday'
+                            ? `💳 Payday zone: ${DOW_FULL[todayDow]}s in the 25–31 window historically trade ${todayPred.domEffect + todayPred.spilloverBoost}% above average. Weekend-proximity spillover is included.`
+                            : todayPred.spilloverBoost > 0
+                              ? `📅 Payday spillover: this ${DOW_FULL[todayDow]} is adjacent to a month-end payday landing on a weekend (+${todayPred.spilloverBoost}% estimated).`
+                              : todayPred.domEffect > 0
+                                ? `📅 Month-end effect: historically ${DOW_FULL[todayDow]}s in the last 10 days of the month trade ${todayPred.domEffect}% above average.`
+                                : `📅 Early-month pattern: historically ${DOW_FULL[todayDow]}s in the first 10 days trade ${Math.abs(todayPred.domEffect)}% below average.`
+                          }
                         </div>
                       )}
                     </div>
                   </div>
-                  <div style={{ marginTop: 24 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#9ca3af', marginBottom: 4 }}>
-                      <span>{cur(todayPred.min)}</span>
-                      <span style={{ fontWeight: 700, color: PRIMARY }}>Most likely: {cur(todayPred.mid)}</span>
-                      <span>{cur(todayPred.max)}</span>
-                    </div>
-                    <RangeBar min={todayPred.min} mid={todayPred.mid} max={todayPred.max} globalMax={todayPred.max * 1.1} />
-                  </div>
-                  {/* DOM context note */}
-                  {(todayPred.domSamples >= 1 || todayPred.spilloverBoost > 0) &&
-                   Math.abs(todayPred.domEffect + todayPred.spilloverBoost) > 2 && (
-                    <div style={{ marginTop: 16, padding: '10px 14px', background: todayPred.domEffect + todayPred.spilloverBoost > 0 ? '#f0fdf4' : '#f9fafb', borderRadius: 10, fontSize: 13, color: todayPred.domEffect + todayPred.spilloverBoost > 0 ? '#166534' : '#6b7280', border: `1px solid ${todayPred.domEffect + todayPred.spilloverBoost > 0 ? '#bbf7d0' : '#e5e7eb'}` }}>
-                      {todayPred.domCat === 'payday'
-                        ? `💳 Payday zone: ${DOW_FULL[todayDow]}s in the 25–31 window historically trade ${todayPred.domEffect + todayPred.spilloverBoost}% above average. Weekend-proximity spillover is included.`
-                        : todayPred.spilloverBoost > 0
-                          ? `📅 Payday spillover: this ${DOW_FULL[todayDow]} is adjacent to a month-end payday landing on a weekend (+${todayPred.spilloverBoost}% estimated).`
-                          : todayPred.domEffect > 0
-                            ? `📅 Month-end effect: historically ${DOW_FULL[todayDow]}s in the last 10 days of the month trade ${todayPred.domEffect}% above average.`
-                            : `📅 Early-month pattern: historically ${DOW_FULL[todayDow]}s in the first 10 days trade ${Math.abs(todayPred.domEffect)}% below average.`
-                      }
-                    </div>
-                  )}
-                </div>
-              ) : (
+                )
+              })() : (
                 <div style={{ background: '#fff', borderRadius: 20, padding: '24px', border: '1.5px solid #e8f0e8', color: '#9ca3af', textAlign: 'center' }}>
                   Not enough {DOW_FULL[todayDow]} data yet — keep capturing cash-ups.
                 </div>
@@ -868,7 +879,7 @@ export default function PredictionsPage() {
             </div>
 
             <div style={{ padding: '14px 20px', background: '#fffbeb', borderRadius: 14, border: '1.5px solid #fde68a', fontSize: 13, color: '#92400e', lineHeight: 1.6 }}>
-              <strong>How this works:</strong> Phase 1 uses weighted weekday averages + 4-zone day-of-month adjustments (early/mid/pre-payday/payday 25–31) with payday-weekend spillover logic for when the 25th or month-end falls on a weekend. Phase 2 activates when you submit a 15:00 snapshot — the model learns your store&apos;s afternoon-to-close ratio and refines the same-day prediction automatically.
+              <strong>How this works:</strong> Phase 1 uses weighted weekday averages + 4-zone day-of-month adjustments (early/mid/pre-payday/payday 25–31) with payday-weekend spillover. Phase 2 activates when you submit a 15:00 snapshot. It uses a <em>time-matched ratio</em> (previous snapshots taken at a similar time vs their final total) once 2+ samples exist per weekday; until then it uses <em>linear time extrapolation</em> (current sales ÷ % of trading day elapsed). Snapshots taken at different times of day are never mixed — a 15:00 and an 18:30 reading have very different afternoon multipliers.
             </div>
           </>
         )}
