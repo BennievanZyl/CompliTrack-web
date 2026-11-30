@@ -45,7 +45,7 @@ export async function POST(req: NextRequest) {
       cashUpsRes, prevCashUpsRes,
       expensesRes, prevExpensesRes,
       invoicesRes, prevInvoicesRes,
-      payrollRes, prevPayrollRes,
+      payrollPeriodsRes, prevPayrollPeriodsRes,
       stockPurchasesRes,
       wastageRes,
       complianceRes,
@@ -73,59 +73,71 @@ export async function POST(req: NextRequest) {
         .eq('store_id', storeId)
         .gte('expense_date', prevStart).lte('expense_date', prevEnd),
       // Current month invoices
-      sb.from('invoices').select('total_amount_incl,total_vat,supplier_name,due_date,status')
-        .eq('store_id', storeId)
+      sb.from('invoices').select('total_amount,total_vat,supplier,due_date,status')
+        .eq('store_id', storeId).in('status', ['received','paid'])
         .gte('invoice_date', startDate).lte('invoice_date', endDate),
       // Prev month invoices
-      sb.from('invoices').select('total_amount_incl')
-        .eq('store_id', storeId)
+      sb.from('invoices').select('total_amount')
+        .eq('store_id', storeId).in('status', ['received','paid'])
         .gte('invoice_date', prevStart).lte('invoice_date', prevEnd),
-      // Current month payroll
-      sb.from('payroll_runs').select('gross_pay,net_pay,uif_employee,uif_employer,period')
+      // Current month payroll periods (get IDs first, then fetch runs after Promise.all)
+      sb.from('payroll_periods').select('id')
         .eq('store_id', storeId)
-        .gte('paid_date', startDate).lte('paid_date', endDate),
-      // Prev month payroll
-      sb.from('payroll_runs').select('gross_pay,net_pay')
+        .gte('period_start', startDate).lte('period_start', endDate),
+      // Prev month payroll periods
+      sb.from('payroll_periods').select('id')
         .eq('store_id', storeId)
-        .gte('paid_date', prevStart).lte('paid_date', prevEnd),
+        .gte('period_start', prevStart).lte('period_start', prevEnd),
       // Stock purchases
-      sb.from('stock_purchases').select('total_cost,category,purchase_date')
+      sb.from('stock_purchases').select('total_cost,purchase_date')
         .eq('store_id', storeId)
         .gte('purchase_date', startDate).lte('purchase_date', endDate),
       // Wastage
-      sb.from('stock_wastage').select('quantity,cost_impact,reason,wasted_at')
+      sb.from('stock_wastage').select('quantity,total_cost,reason,wastage_date')
         .eq('store_id', storeId)
-        .gte('wasted_at', startDate + 'T00:00:00').lte('wasted_at', endDate + 'T23:59:59'),
+        .gte('wastage_date', startDate).lte('wastage_date', endDate),
       // Compliance issues
       sb.from('compliance_issues').select('status,is_uniform_violation,created_at')
         .eq('store_id', storeId)
         .gte('created_at', startDate + 'T00:00:00').lte('created_at', endDate + 'T23:59:59'),
       // Daily sessions current month
       sb.from('daily_sessions').select('session_date,status,open_time,close_time')
-        .eq('store_id', storeId)
+        .eq('store_id', storeId).eq('session_type', 'daily')
         .gte('session_date', startDate).lte('session_date', endDate),
       // Daily sessions prev month
       sb.from('daily_sessions').select('status')
-        .eq('store_id', storeId)
+        .eq('store_id', storeId).eq('session_type', 'daily')
         .gte('session_date', prevStart).lte('session_date', prevEnd),
       // Attendance current month
-      sb.from('attendance').select('status,employee_id,check_in,check_out')
+      sb.from('attendance').select('is_late,employee_id,work_date')
         .eq('store_id', storeId)
-        .gte('date', startDate).lte('date', endDate),
+        .gte('work_date', startDate).lte('work_date', endDate),
       // Evaluations
-      sb.from('employee_evaluations').select('overall_score,employee_id,evaluation_date')
+      sb.from('employee_evaluations').select('overall_score,employee_id,eval_date')
         .eq('store_id', storeId)
-        .gte('evaluation_date', startDate).lte('evaluation_date', endDate),
+        .gte('eval_date', startDate).lte('eval_date', endDate),
       // Warnings
-      sb.from('employee_warnings').select('severity,employee_id,issued_date')
+      sb.from('employee_warnings').select('warning_type,employee_id,incident_date')
         .eq('store_id', storeId)
-        .gte('issued_date', startDate).lte('issued_date', endDate),
+        .gte('incident_date', startDate).lte('incident_date', endDate),
       // Leave
-      sb.from('employee_leave').select('leave_type,days_requested,status,employee_id')
+      sb.from('employee_leave').select('leave_type,days_taken,status,employee_id')
         .eq('store_id', storeId)
         .gte('start_date', startDate).lte('start_date', endDate),
       // Store info
       sb.from('stores').select('name').eq('id', storeId).single(),
+    ])
+
+    // ── Payroll via payroll_periods (paid_date doesn't exist; filter by period_start) ─
+    const curPeriodIds  = (payrollPeriodsRes.data  ?? []).map((p: any) => p.id)
+    const prevPeriodIds = (prevPayrollPeriodsRes.data ?? []).map((p: any) => p.id)
+    const [payrollRes, prevPayrollRes] = await Promise.all([
+      curPeriodIds.length > 0
+        ? sb.from('payroll_runs').select('gross_pay,net_pay,uif_employee,uif_employer').eq('store_id', storeId).in('payroll_period_id', curPeriodIds)
+        : Promise.resolve({ data: [] as any[], error: null }),
+      prevPeriodIds.length > 0
+        ? sb.from('payroll_runs').select('gross_pay,net_pay').eq('store_id', storeId).in('payroll_period_id', prevPeriodIds)
+        : Promise.resolve({ data: [] as any[], error: null }),
     ])
 
     const storeName = storeRes.data?.name ?? 'Store'
@@ -149,8 +161,8 @@ export async function POST(req: NextRequest) {
 
     const invoices = invoicesRes.data ?? []
     const prevInvoices = prevInvoicesRes.data ?? []
-    const totalSupplierCost = invoices.reduce((s: number, r: any) => s + Number(r.total_amount_incl || 0), 0)
-    const prevSupplierCost = prevInvoices.reduce((s: number, r: any) => s + Number(r.total_amount_incl || 0), 0)
+    const totalSupplierCost = invoices.reduce((s: number, r: any) => s + Number(r.total_amount || 0), 0)
+    const prevSupplierCost = prevInvoices.reduce((s: number, r: any) => s + Number(r.total_amount || 0), 0)
     const totalVAT = invoices.reduce((s: number, r: any) => s + Number(r.total_vat || 0), 0)
     const overdueInvoices = invoices.filter((i: any) => i.status === 'overdue' || (i.due_date && i.due_date < endDate && i.status !== 'paid')).length
 
@@ -165,7 +177,7 @@ export async function POST(req: NextRequest) {
     const totalStock = stockPurchases.reduce((s: number, r: any) => s + Number(r.total_cost || 0), 0)
 
     const wastage = wastageRes.data ?? []
-    const totalWastageCost = wastage.reduce((s: number, r: any) => s + Number(r.cost_impact || 0), 0)
+    const totalWastageCost = wastage.reduce((s: number, r: any) => s + Number(r.total_cost || 0), 0)
     const wastageIncidents = wastage.length
 
     const compliance = complianceRes.data ?? []
@@ -179,9 +191,9 @@ export async function POST(req: NextRequest) {
     const totalSessionDays = sessions.length
 
     const attendance = attendanceRes.data ?? []
-    const absentees = attendance.filter((a: any) => a.status === 'absent').length
-    const presentCount = attendance.filter((a: any) => a.status === 'present').length
-    const lateCount = attendance.filter((a: any) => a.status === 'late').length
+    const lateCount = attendance.filter((a: any) => a.is_late === true).length
+    const presentCount = attendance.length  // all records = employee was present
+    const absentees = 0  // absent tracking requires roster comparison — not available here
 
     const evaluations = evaluationsRes.data ?? []
     const avgScore = evaluations.length > 0
