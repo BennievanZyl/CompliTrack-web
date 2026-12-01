@@ -281,7 +281,7 @@ export async function POST(req: NextRequest) {
     }
 
     // ── Prompt for Claude ──────────────────────────────────────────────────────
-    const prompt = `You are a sharp, insightful business analyst for ${storeName}, a Mochachos Mexican restaurant in Hartswater, South Africa. Generate a comprehensive monthly business report for ${monthName} ${year}.
+    const prompt = `You are a sharp, insightful business analyst for ${storeName}, a Mochachos QSR (quick-service restaurant / fast-food) franchise in Hartswater, South Africa. Generate a comprehensive monthly business report for ${monthName} ${year}.
 
 Here is the business data for the month:
 
@@ -332,13 +332,13 @@ Write the report in this exact structure:
 (Analyse sales, customer traffic, average spend. Compare to previous month. Note trends, strong/weak weeks if visible from day count.)
 
 ## 💰 Cost Management
-(Break down where money went. Flag anything unusual. Comment on wage-to-sales ratio — industry benchmark is 25-35% for restaurants. Note any overdue invoices.)
+(Break down where money went. Flag anything unusual. Comment on wage-to-sales ratio — IMPORTANT: Mochachos is a QSR/fast-food franchise, NOT a sit-down restaurant. For this business type, a healthy labour cost is 8-18% of sales. A ratio of 7-12% is normal and healthy here and should not be flagged as a concern or anomaly. Only flag if wages are above 20% of sales or below 5%. Note any overdue invoices.)
 
 ## 📊 Profitability
 (Gross and operating margins. Is the business profitable? What's driving or hurting margins?)
 
 ## 🥩 Stock & Wastage
-(Comment on stock spend and wastage rate. Flag if wastage is high relative to stock.)
+(Comment on stock spend and wastage rate. Flag if wastage is high relative to stock. IMPORTANT: If Stock Purchases show R 0.00, do NOT treat this as a red flag — it most likely means the stock tracking module has not yet been activated for this store. Simply note it as a data gap and that stock insights will be available once the module is enabled. Only treat R 0 wastage as a positive.)
 
 ## ✅ Compliance & Operations
 (Shift sign-off discipline, compliance issue resolution rate. Flag persistent open issues if resolution rate is low.)
