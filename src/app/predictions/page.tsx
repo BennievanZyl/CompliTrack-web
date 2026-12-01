@@ -463,7 +463,7 @@ export default function PredictionsPage() {
     }
 
     const since = new Date()
-    since.setDate(since.getDate() - 100)
+    since.setDate(since.getDate() - 180)
     const sinceStr = since.toISOString().split('T')[0]
 
     const [{ data: rows }, { data: snapRows }] = await Promise.all([
@@ -516,9 +516,22 @@ export default function PredictionsPage() {
     setAccuracy(buildAccuracy(data, snaps, 10))
 
     const valid = preds.filter(Boolean) as DayPrediction[]
-    if (valid.length > 0) {
-      setBestDay(valid.reduce((a, b) => a.mid > b.mid ? a : b))
-      setSlowDay(valid.reduce((a, b) => a.mid < b.mid ? a : b))
+
+    // Best/quietest day: actual recent average per DOW (always live, not skewed by DOM adjustments)
+    const dowActualAvgs = Array.from({ length: 7 }, (_, i) => {
+      const sameDow = [...data]
+        .filter(r => new Date(r.cash_up_date + 'T12:00:00').getDay() === i)
+        .sort((a, b) => b.cash_up_date.localeCompare(a.cash_up_date))
+        .slice(0, 16) // last 16 occurrences of this DOW
+      if (sameDow.length < 2) return null
+      const avg = sameDow.reduce((s, r) => s + r.cash_up_total, 0) / sameDow.length
+      const matched = valid.find(p => p?.dow === i)
+      return { ...(matched ?? { dow: i, label: DOW_FULL[i], min: avg, max: avg, customers: 0, avgTicket: 0, confidence: 0, samples: sameDow.length, domCat: 'mid' as DomCat, domEffect: 0, domSamples: 0, spilloverBoost: 0 }), mid: avg } as DayPrediction
+    })
+    const validAvgs = dowActualAvgs.filter((d): d is DayPrediction => d !== null)
+    if (validAvgs.length > 0) {
+      setBestDay(validAvgs.reduce((a, b) => a.mid > b.mid ? a : b))
+      setSlowDay(validAvgs.reduce((a, b) => a.mid < b.mid ? a : b))
     }
 
     /* 4-week trend */

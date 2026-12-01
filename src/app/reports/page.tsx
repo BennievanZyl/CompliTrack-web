@@ -113,6 +113,7 @@ export default function ReportsPage() {
   const [aiYear, setAiYear] = React.useState(now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear())
   const [aiLoading, setAiLoading] = React.useState(false)
   const [aiReport, setAiReport] = React.useState<string | null>(null)
+  const [reportData, setReportData] = React.useState<any>(null)
   const [aiError, setAiError] = React.useState<string | null>(null)
   const [savedReports, setSavedReports] = React.useState<any[]>([])
   const [aiTab, setAiTab] = React.useState<'generate' | 'history'>('generate')
@@ -131,7 +132,7 @@ export default function ReportsPage() {
 
   async function generateAIReport() {
     if (!STORE_ID) { alert('Store not ready'); return }
-    setAiLoading(true); setAiError(null); setAiReport(null)
+    setAiLoading(true); setAiError(null); setAiReport(null); setReportData(null)
     try {
       const res = await fetch('/api/monthly-report', {
         method: 'POST',
@@ -147,6 +148,7 @@ export default function ReportsPage() {
       }
       if (!res.ok) throw new Error(data.error ?? 'Generation failed')
       setAiReport(data.report)
+      if (data.dataSnapshot) setReportData(data.dataSnapshot)
       // Refresh history
       fetch(`/api/monthly-report?storeId=${STORE_ID}&limit=12`)
         .then(r => r.json()).then(d => { if (d.reports) setSavedReports(d.reports) })
@@ -684,6 +686,108 @@ ${supRows.length ? `<table>
   // ── UI ─────────────────────────────────────────────────────────────────────
   const card: React.CSSProperties = { background: '#fff', borderRadius: 16, border: '1px solid #eef2ee', padding: 20, boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }
 
+  function ReportCharts({ data }: { data: any }) {
+    if (!data) return null
+    const fmtR = (n: number) => `R ${Math.round(n).toLocaleString('en-ZA')}`
+    const totalSales = data.sales?.total ?? 0
+    const totalCosts = data.costs?.totalCosts ?? 0
+    const supplierCost = data.costs?.breakdown?.supplierInvoices ?? 0
+    const wages = data.costs?.breakdown?.wages ?? 0
+    const quickExp = data.costs?.breakdown?.quickExpenses ?? 0
+    const otherCosts = Math.max(0, totalCosts - supplierCost - wages - quickExp)
+    const wagePct = data.costs?.breakdown?.wagePct ?? 0
+    const present = data.staff?.attendance?.present ?? 0
+    const late = data.staff?.attendance?.late ?? 0
+    const absent = data.staff?.attendance?.absent ?? 0
+    const totalAtt = present + absent
+    const resolved = data.compliance?.resolved ?? 0
+    const openIss = data.compliance?.open ?? 0
+    const totalIss = resolved + openIss
+    const salesChange = data.sales?.change
+    const operatingProfit = data.profitability?.operatingProfit ?? 0
+    const operatingMarginPct = data.profitability?.operatingMarginPct ?? 0
+    const grossMarginPct = data.profitability?.grossMarginPct ?? 0
+    const customers = data.sales?.customers ?? 0
+    const avgSpend = totalSales > 0 && customers > 0 ? totalSales / customers : 0
+
+    const tile = (label: string, val: string, sub: string, accent: string) => (
+      <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: 10, padding: '12px 14px', borderLeft: `4px solid ${accent}` }}>
+        <div style={{ fontSize: 10, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', marginBottom: 2 }}>{label}</div>
+        <div style={{ fontSize: 18, fontWeight: 800, color: '#111', lineHeight: 1.1 }}>{val}</div>
+        {sub && <div style={{ fontSize: 10, color: '#6b7280', marginTop: 2 }}>{sub}</div>}
+      </div>
+    )
+
+    const miniBar = (pct: number, color: string, label: string) => (
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 5 }}>
+        <div style={{ fontSize: 10, color: '#6b7280', width: 90, flexShrink: 0 }}>{label}</div>
+        <div style={{ flex: 1, background: '#f3f4f6', borderRadius: 4, height: 10, overflow: 'hidden' }}>
+          <div style={{ width: `${Math.min(100, Math.max(0, pct))}%`, background: color, height: '100%', borderRadius: 4 }} />
+        </div>
+        <div style={{ fontSize: 10, color: '#374151', fontWeight: 700, width: 36, textAlign: 'right' as const }}>{pct.toFixed(0)}%</div>
+      </div>
+    )
+
+    const costSegments = [
+      { label: 'Supplier', val: supplierCost, color: '#3b82f6' },
+      { label: 'Wages', val: wages, color: '#16a34a' },
+      { label: 'Quick Exp', val: quickExp, color: '#f59e0b' },
+      { label: 'Other', val: otherCosts, color: '#9ca3af' },
+    ].filter(s => s.val > 0)
+
+    return (
+      <div style={{ marginBottom: 20 }}>
+        {/* KPI Tiles */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, marginBottom: 10 }}>
+          {tile('Revenue', fmtR(totalSales), salesChange != null ? `${salesChange > 0 ? '+' : ''}${salesChange.toFixed(1)}% vs prev month` : '', '#1a5c38')}
+          {tile('Operating Profit', fmtR(operatingProfit), `${operatingMarginPct.toFixed(1)}% margin · gross ${grossMarginPct.toFixed(1)}%`, operatingProfit >= 0 ? '#047857' : '#dc2626')}
+          {tile('Labour Cost', `${wagePct.toFixed(1)}% of sales`, wagePct <= 18 ? '\u2705 Healthy for QSR' : '\u26a0\ufe0f Above 18% \u2014 review', wagePct > 20 ? '#dc2626' : '#1d4ed8')}
+          {tile('Customers', customers.toLocaleString(), avgSpend > 0 ? `${fmtR(avgSpend)} avg spend` : '', '#7c3aed')}
+        </div>
+
+        {/* Cost breakdown stacked bar */}
+        {totalCosts > 0 && (
+          <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: 10, padding: '12px 14px', marginBottom: 10 }}>
+            <div style={{ fontSize: 10, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', marginBottom: 8 }}>Cost Breakdown</div>
+            <div style={{ display: 'flex', borderRadius: 6, overflow: 'hidden', height: 18, marginBottom: 8 }}>
+              {costSegments.map(s => (
+                <div key={s.label} style={{ width: `${(s.val / totalCosts * 100)}%`, background: s.color }} title={`${s.label}: ${fmtR(s.val)}`} />
+              ))}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap' as const, gap: 10 }}>
+              {costSegments.map(s => (
+                <div key={s.label} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <div style={{ width: 10, height: 10, borderRadius: 2, background: s.color, flexShrink: 0 }} />
+                  <span style={{ fontSize: 11, color: '#374151', fontWeight: 600 }}>{s.label}</span>
+                  <span style={{ fontSize: 11, color: '#6b7280' }}>{fmtR(s.val)} · {(s.val / totalCosts * 100).toFixed(0)}%</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Attendance + Compliance side by side */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+          {totalAtt > 0 && (
+            <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: 10, padding: '12px 14px' }}>
+              <div style={{ fontSize: 10, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', marginBottom: 8 }}>Attendance</div>
+              {miniBar(totalAtt > 0 ? ((present - late) / totalAtt * 100) : 0, '#16a34a', `On time (${present - late})`)}
+              {miniBar(totalAtt > 0 ? (late / totalAtt * 100) : 0, '#f59e0b', `Late (${late})`)}
+              {absent > 0 && miniBar(totalAtt > 0 ? (absent / totalAtt * 100) : 0, '#ef4444', `Absent (${absent})`)}
+            </div>
+          )}
+          {totalIss > 0 && (
+            <div style={{ background: '#fff', border: '1px solid #e5e7eb', borderRadius: 10, padding: '12px 14px' }}>
+              <div style={{ fontSize: 10, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase' as const, letterSpacing: '0.05em', marginBottom: 8 }}>Compliance Issues</div>
+              {miniBar(totalIss > 0 ? (resolved / totalIss * 100) : 100, '#16a34a', `Resolved (${resolved})`)}
+              {miniBar(totalIss > 0 ? (openIss / totalIss * 100) : 0, '#ef4444', `Open (${openIss})`)}
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
+
   function ReportCard({ icon, title, description, reportKey, onCSV, onExcel, onPDF }: { icon: string; title: string; description: string; reportKey: string; onCSV: () => Promise<void>; onExcel: () => Promise<void>; onPDF: () => Promise<void> }) {
     const [fmt, setFmt] = React.useState('excel')
     const isActive = loading === reportKey + fmt
@@ -833,6 +937,7 @@ ${supRows.length ? `<table>
                       🖨️ Print PDF
                     </button>
                   </div>
+                  <ReportCharts data={reportData} />
                   <div style={{ background: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: 12, padding: '20px 24px', maxHeight: 600, overflowY: 'auto', whiteSpace: 'pre-wrap', fontFamily: 'Georgia,serif', fontSize: 13.5, lineHeight: 1.75, color: '#111' }}>
                     {aiReport}
                   </div>
@@ -863,7 +968,7 @@ ${supRows.length ? `<table>
                     const snap = r.data_snapshot
                     return (
                       <div key={r.id} style={{ background: '#f9fafb', borderRadius: 10, border: '1px solid #e5e7eb', padding: '14px 18px', cursor: 'pointer' }}
-                        onClick={() => { setAiReport(r.report_text); setAiTab('generate') }}>
+                        onClick={() => { setAiReport(r.report_text); setReportData(r.data_snapshot ?? null); setAiTab('generate') }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 4 }}>
                           <div style={{ fontWeight: 800, fontSize: 14, color: '#111' }}>📅 {label}</div>
                           <div style={{ fontSize: 11, color: '#9ca3af' }}>Generated {new Date(r.generated_at).toLocaleDateString('en-ZA')}</div>
