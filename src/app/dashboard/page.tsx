@@ -269,6 +269,8 @@ function DashboardContent() {
     { icon: <span style={{ fontSize: '26px' }}>📋</span>, iconBg: '#fef3c7', title: 'Clipboard', subtitle: 'Unpaid bills and unsubmitted drafts', href: '/clipboard' },
     { icon: <span style={{ fontSize: '26px' }}>🌡️</span>, iconBg: '#fff1f2', title: 'Temperature Logs', subtitle: 'Equipment temperature monitoring', href: '/temperatures' },
     { icon: <span style={{ fontSize: '26px' }}>📦</span>, iconBg: '#faf5ff', title: 'Stock', subtitle: 'Stock counts and orders', href: '/stock' },
+    { icon: <span style={{ fontSize: '26px' }}>🍔</span>, iconBg: '#f0fdf4', title: 'Menu Items', subtitle: 'Recipes, BOM and ingredient links', href: '/menu-items' },
+    { icon: <span style={{ fontSize: '26px' }}>📥</span>, iconBg: '#eff6ff', title: 'PMix Import', subtitle: 'Import Micros sales mix and deduct stock', href: '/pmix' },
     { icon: <span style={{ fontSize: '26px' }}>👥</span>, iconBg: '#f0fdf4', title: 'People', subtitle: 'Employee profiles, leave and documents', href: '/people' },
     { icon: <span style={{ fontSize: '26px' }}>🕐</span>, iconBg: '#eff6ff', title: 'Time & Attendance', subtitle: 'Clock in/out, shifts and history', href: '/attendance' },
     { icon: <span style={{ fontSize: '26px' }}>📱</span>, iconBg: '#faf5ff', title: 'Linked Devices', subtitle: 'Link devices and assign roles', href: '/devices' }, 
