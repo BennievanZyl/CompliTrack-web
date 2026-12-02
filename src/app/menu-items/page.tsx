@@ -20,6 +20,23 @@ type Ingredient = { id: string; stock_item_id: string; quantity: number; stock_i
 type MenuItem = { id: string; name: string; micros_name: string | null; category: string | null; price: number | null; is_active: boolean }
 type ParsedImportItem = { name: string; selected: boolean; alreadyExists: boolean }
 
+function normalizeMicrosText(text: string): string {
+  let result = ''
+  let inQuote = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '"') {
+      inQuote = !inQuote
+      result += ch
+    } else if (!inQuote && ch === ' ' && i + 1 < text.length && text[i + 1] === '"') {
+      result += '\n'
+    } else {
+      result += ch
+    }
+  }
+  return result
+}
+
 function parseCSVLine(line: string): string[] | null {
   const result: string[] = []
   let inQuote = false
@@ -35,7 +52,8 @@ function parseCSVLine(line: string): string[] | null {
 }
 
 function parseMicrosNames(text: string): string[] {
-  const lines = text.trim().split(/\r?\n/)
+  const normalized = normalizeMicrosText(text)
+  const lines = normalized.trim().split(/\r?\n/)
   const names: string[] = []
   for (const line of lines) {
     const trimmed = line.trim()

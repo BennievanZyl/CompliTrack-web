@@ -33,8 +33,28 @@ function parseCSVLine(line: string): string[] | null {
   return result.length >= 3 ? result : null
 }
 
+function normalizeMicrosText(text: string): string {
+  // When users copy Micros CSV from browser, newlines may become spaces.
+  // Detect unquoted space-before-" boundaries (record separators) and convert to newlines.
+  let result = ''
+  let inQuote = false
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]
+    if (ch === '"') {
+      inQuote = !inQuote
+      result += ch
+    } else if (!inQuote && ch === ' ' && i + 1 < text.length && text[i + 1] === '"') {
+      result += '\n'
+    } else {
+      result += ch
+    }
+  }
+  return result
+}
+
 function parseFamilyGroupCSV(text: string): ParsedLine[] {
-  const lines = text.trim().split(/\r?\n/)
+  const normalized = normalizeMicrosText(text)
+  const lines = normalized.trim().split(/\r?\n/)
   const rawItems: ParsedLine[] = []
 
   for (const line of lines) {
