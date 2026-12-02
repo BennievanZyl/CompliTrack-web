@@ -35,9 +35,7 @@ function parseCSVLine(line: string): string[] | null {
 }
 
 function parseMicrosNames(text: string): string[] {
-  const lines = text.trim().split(/
-?
-/)
+  const lines = text.trim().split(/\r?\n/)
   const names: string[] = []
   for (const line of lines) {
     const trimmed = line.trim()
