@@ -26,7 +26,7 @@ function parseCSVLine(line: string): string[] | null {
   let current = ""
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]
-    if (ch === """"") { inQuote = !inQuote }
+    if (ch === '"') { inQuote = !inQuote }
     else if (ch === "," && !inQuote) { result.push(current); current = "" }
     else { current += ch }
   }
@@ -35,7 +35,8 @@ function parseCSVLine(line: string): string[] | null {
 }
 
 function parseMicrosNames(text: string): string[] {
-  const lines = text.trim().split(/?
+  const lines = text.trim().split(/
+?
 /)
   const names: string[] = []
   for (const line of lines) {
