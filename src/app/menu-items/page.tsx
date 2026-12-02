@@ -115,7 +115,7 @@ export default function MenuItemsPage() {
     setImportParseError("")
     if (!importPaste.trim()) { setImportParseError("Paste the Micros CSV first."); return }
     const names = parseMicrosNames(importPaste)
-    if (names.length === 0) { setImportParseError("No items found â make sure you copied from a Family Group report."); return }
+    if (names.length === 0) { setImportParseError("No items found — make sure you copied from a Family Group report."); return }
     const existingLower = new Set([
       ...items.map(i => i.micros_name?.toLowerCase().trim()).filter(Boolean) as string[],
       ...items.map(i => i.name.toLowerCase().trim()),
@@ -201,14 +201,14 @@ export default function MenuItemsPage() {
 
   if (!ctxReady || loading) return (
     <div style={{ minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center", background: "#f7f8fa" }}>
-      <div style={{ color: PRIMARY, fontWeight: 700 }}>Loadingâ¦</div>
+      <div style={{ color: PRIMARY, fontWeight: 700 }}>Loading…</div>
     </div>
   )
 
   return (
     <div style={{ minHeight: "100vh", background: "#f7f8fa", fontFamily: "Inter, sans-serif" }}>
       <div style={{ background: DARK, padding: "0 16px", display: "flex", alignItems: "center", gap: 12, height: 56 }}>
-        <button onClick={() => router.back()} style={{ background: "none", border: "none", color: "#fff", fontSize: 22, cursor: "pointer" }}>â¹</button>
+        <button onClick={() => router.back()} style={{ background: "none", border: "none", color: "#fff", fontSize: 22, cursor: "pointer" }}>‹</button>
         <span style={{ color: "#fff", fontWeight: 700, fontSize: 17 }}>Menu Items</span>
         <span style={{ flex: 1 }} />
         <button onClick={openImport} style={{ background: "rgba(255,255,255,0.15)", border: "none", borderRadius: 10, padding: "7px 12px", color: "#fff", fontWeight: 600, fontSize: 13, cursor: "pointer" }}>
@@ -221,7 +221,7 @@ export default function MenuItemsPage() {
 
       <div style={{ maxWidth: 700, margin: "0 auto", padding: "20px 16px" }}>
         <div style={{ display: "flex", gap: 10, marginBottom: 14, flexWrap: "wrap" }}>
-          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search menu itemsâ¦"
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search menu items…"
             style={{ flex: 1, minWidth: 160, padding: "10px 14px", borderRadius: 10, border: "1.5px solid #e0e0e0", fontSize: 14, outline: "none" }} />
           <select value={catFilter} onChange={e => setCatFilter(e.target.value)}
             style={{ padding: "10px 14px", borderRadius: 10, border: "1.5px solid #e0e0e0", fontSize: 14, background: "#fff", cursor: "pointer" }}>
@@ -260,8 +260,8 @@ export default function MenuItemsPage() {
                     {item.category && <span style={{ fontSize: 11, background: "#e8f5e9", color: PRIMARY, borderRadius: 6, padding: "2px 7px", fontWeight: 600 }}>{item.category}</span>}
                     {item.price != null && <span style={{ fontSize: 11, background: "#f5f5f5", color: "#555", borderRadius: 6, padding: "2px 7px" }}>R{item.price.toFixed(2)}</span>}
                     {item.micros_name
-                      ? <span style={{ fontSize: 11, background: "#fff8e1", color: "#f57f17", borderRadius: 6, padding: "2px 7px" }}>ð¡ {item.micros_name}</span>
-                      : <span style={{ fontSize: 11, background: "#fce4ec", color: "#c62828", borderRadius: 6, padding: "2px 7px" }}>â  No Micros name</span>}
+                      ? <span style={{ fontSize: 11, background: "#fff8e1", color: "#f57f17", borderRadius: 6, padding: "2px 7px" }}>📡 {item.micros_name}</span>
+                      : <span style={{ fontSize: 11, background: "#fce4ec", color: "#c62828", borderRadius: 6, padding: "2px 7px" }}>⚠ No Micros name</span>}
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 5 }}>
@@ -269,13 +269,13 @@ export default function MenuItemsPage() {
                     {expandedId === item.id ? "Hide" : "Recipe"}
                   </button>
                   <button onClick={() => openEdit(item)} style={{ padding: "5px 10px", borderRadius: 8, border: "none", background: PRIMARY, color: "#fff", fontSize: 12, cursor: "pointer", fontWeight: 600 }}>Edit</button>
-                  <button onClick={() => deactivateItem(item.id)} style={{ padding: "5px 9px", borderRadius: 8, border: "1.5px solid #ffcdd2", background: "#fff", fontSize: 12, cursor: "pointer", color: "#c62828" }}>â</button>
+                  <button onClick={() => deactivateItem(item.id)} style={{ padding: "5px 9px", borderRadius: 8, border: "1.5px solid #ffcdd2", background: "#fff", fontSize: 12, cursor: "pointer", color: "#c62828" }}>✕</button>
                 </div>
               </div>
               {expandedId === item.id && (
                 <div style={{ borderTop: "1px solid #f0f0f0", padding: "10px 14px", background: "#fafafa" }}>
-                  {loadingExpanded ? <div style={{ color: "#888", fontSize: 13 }}>Loadingâ¦</div>
-                    : expandedIngs.length === 0 ? <div style={{ color: "#aaa", fontSize: 13 }}>No recipe yet â click Edit to add ingredients.</div>
+                  {loadingExpanded ? <div style={{ color: "#888", fontSize: 13 }}>Loading…</div>
+                    : expandedIngs.length === 0 ? <div style={{ color: "#aaa", fontSize: 13 }}>No recipe yet — click Edit to add ingredients.</div>
                     : <div>
                         <div style={{ fontSize: 11, color: "#888", fontWeight: 700, marginBottom: 4 }}>RECIPE / BOM</div>
                         {expandedIngs.map(ing => (
@@ -299,12 +299,12 @@ export default function MenuItemsPage() {
         <ModalWrap onClose={() => setShowImport(false)}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
             <span style={{ fontWeight: 800, fontSize: 17, color: DARK }}>Import from Micros</span>
-            <button onClick={() => setShowImport(false)} style={{ background: "none", border: "none", fontSize: 22, cursor: "pointer", color: "#888" }}>â</button>
+            <button onClick={() => setShowImport(false)} style={{ background: "none", border: "none", fontSize: 22, cursor: "pointer", color: "#888" }}>✕</button>
           </div>
 
           {importDone !== null && (
             <div style={{ background: "#e8f5e9", borderRadius: 12, padding: 14, marginBottom: 14, textAlign: "center" }}>
-              <div style={{ fontSize: 22 }}>â</div>
+              <div style={{ fontSize: 22 }}>✅</div>
               <div style={{ fontWeight: 700, color: PRIMARY }}>{importDone} menu items created!</div>
               <div style={{ fontSize: 13, color: "#555", marginTop: 4 }}>Paste another category below, or close.</div>
             </div>
@@ -313,7 +313,7 @@ export default function MenuItemsPage() {
           {!importParsed && (
             <>
               <div style={{ background: "#f0f7ff", borderRadius: 10, padding: 12, fontSize: 13, color: "#1565c0", marginBottom: 14 }}>
-                <strong>How:</strong> Micros â Sales Mix â Family Grp Sales Mix â pick category â Run â CSV icon â Ctrl+A â Ctrl+C â paste below. Repeat for each category.
+                <strong>How:</strong> Micros → Sales Mix → Family Grp Sales Mix → pick category → Run → CSV icon → Ctrl+A → Ctrl+C → paste below. Repeat for each category.
               </div>
               <div style={{ marginBottom: 12 }}>
                 <label style={{ fontSize: 12, color: "#666", fontWeight: 600 }}>Category (applied to all items in this paste)</label>
@@ -326,12 +326,12 @@ export default function MenuItemsPage() {
               <div style={{ marginBottom: 12 }}>
                 <label style={{ fontSize: 12, color: "#666", fontWeight: 600 }}>Paste Micros CSV</label>
                 <textarea value={importPaste} onChange={e => { setImportPaste(e.target.value); setImportParseError("") }}
-                  placeholder="Paste the raw CSV text from Micros hereâ¦"
+                  placeholder="Paste the raw CSV text from Micros here…"
                   style={{ display: "block", width: "100%", marginTop: 4, height: 150, padding: 12, borderRadius: 10, border: "1.5px solid #e0e0e0", fontSize: 13, fontFamily: "monospace", boxSizing: "border-box", resize: "vertical" }} />
               </div>
-              {importParseError && <div style={{ color: "#c62828", fontSize: 13, marginBottom: 8 }}>â ï¸ {importParseError}</div>}
+              {importParseError && <div style={{ color: "#c62828", fontSize: 13, marginBottom: 8 }}>⚠️ {importParseError}</div>}
               <button onClick={handleImportParse} style={{ width: "100%", padding: 13, borderRadius: 12, border: "none", background: PRIMARY, color: "#fff", fontWeight: 700, fontSize: 15, cursor: "pointer" }}>
-                ð Parse Items
+                🔍 Parse Items
               </button>
             </>
           )}
@@ -339,7 +339,7 @@ export default function MenuItemsPage() {
           {importParsed && (
             <>
               <div style={{ fontSize: 13, color: "#555", marginBottom: 10 }}>
-                Found <strong>{importParsed.length}</strong> items â <strong style={{ color: PRIMARY }}>{selectedImportCount} new</strong>, {importParsed.filter(p => p.alreadyExists).length} already exist.
+                Found <strong>{importParsed.length}</strong> items — <strong style={{ color: PRIMARY }}>{selectedImportCount} new</strong>, {importParsed.filter(p => p.alreadyExists).length} already exist.
               </div>
               <div style={{ maxHeight: 320, overflowY: "auto", border: "1px solid #e0e0e0", borderRadius: 12, marginBottom: 14 }}>
                 {importParsed.map((p, i) => (
@@ -354,10 +354,10 @@ export default function MenuItemsPage() {
                 ))}
               </div>
               <div style={{ display: "flex", gap: 10 }}>
-                <button onClick={() => setImportParsed(null)} style={{ flex: 1, padding: 12, borderRadius: 12, border: "1.5px solid #e0e0e0", background: "#fff", color: "#555", fontWeight: 700, fontSize: 14, cursor: "pointer" }}>â Back</button>
+                <button onClick={() => setImportParsed(null)} style={{ flex: 1, padding: 12, borderRadius: 12, border: "1.5px solid #e0e0e0", background: "#fff", color: "#555", fontWeight: 700, fontSize: 14, cursor: "pointer" }}>← Back</button>
                 <button onClick={handleImportSave} disabled={selectedImportCount === 0 || importSaving}
                   style={{ flex: 2, padding: 12, borderRadius: 12, border: "none", background: selectedImportCount > 0 ? PRIMARY : "#ccc", color: "#fff", fontWeight: 700, fontSize: 14, cursor: selectedImportCount > 0 ? "pointer" : "not-allowed" }}>
-                  {importSaving ? "Creatingâ¦" : `â Create ${selectedImportCount} Items`}
+                  {importSaving ? "Creating…" : `✅ Create ${selectedImportCount} Items`}
                 </button>
               </div>
             </>
@@ -369,7 +369,7 @@ export default function MenuItemsPage() {
         <ModalWrap onClose={() => setShowModal(false)}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
             <span style={{ fontWeight: 800, fontSize: 17, color: DARK }}>{editItem ? "Edit Menu Item" : "Add Menu Item"}</span>
-            <button onClick={() => setShowModal(false)} style={{ background: "none", border: "none", fontSize: 22, cursor: "pointer", color: "#888" }}>â</button>
+            <button onClick={() => setShowModal(false)} style={{ background: "none", border: "none", fontSize: 22, cursor: "pointer", color: "#888" }}>✕</button>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 12, marginBottom: 18 }}>
             <div>
@@ -388,7 +388,7 @@ export default function MenuItemsPage() {
                 <label style={{ fontSize: 12, color: "#666", fontWeight: 600 }}>Category</label>
                 <select value={form.category} onChange={e => setForm(f => ({ ...f, category: e.target.value }))}
                   style={{ width: "100%", marginTop: 4, padding: "10px 12px", borderRadius: 10, border: "1.5px solid #e0e0e0", fontSize: 14 }}>
-                  <option value="">Selectâ¦</option>
+                  <option value="">Select…</option>
                   {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
                 </select>
               </div>
@@ -401,21 +401,21 @@ export default function MenuItemsPage() {
           </div>
           <button onClick={saveItem} disabled={saving || !form.name.trim()}
             style={{ width: "100%", padding: 12, borderRadius: 12, border: "none", background: saving ? "#ccc" : PRIMARY, color: "#fff", fontWeight: 700, fontSize: 15, cursor: saving ? "not-allowed" : "pointer", marginBottom: editItem ? 20 : 0 }}>
-            {saving ? "Savingâ¦" : editItem ? "Save Changes" : "Add Item"}
+            {saving ? "Saving…" : editItem ? "Save Changes" : "Add Item"}
           </button>
           {editItem && (
             <div style={{ borderTop: "1px solid #f0f0f0", paddingTop: 18 }}>
-              <div style={{ fontWeight: 700, fontSize: 15, color: DARK, marginBottom: 6 }}>ð Recipe / BOM</div>
-              <div style={{ fontSize: 12, color: "#888", marginBottom: 12 }}>Stock deducted per unit sold. Leave empty for combo items â deduction happens on the components.</div>
+              <div style={{ fontWeight: 700, fontSize: 15, color: DARK, marginBottom: 6 }}>📋 Recipe / BOM</div>
+              <div style={{ fontSize: 12, color: "#888", marginBottom: 12 }}>Stock deducted per unit sold. Leave empty for combo items — deduction happens on the components.</div>
               {ingredients.length > 0 && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 14 }}>
                   {ingredients.map(ing => (
                     <div key={ing.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", background: "#f7fdf9", borderRadius: 10, border: "1px solid #e8f5e9" }}>
                       <span style={{ flex: 1, fontSize: 13, color: "#333" }}>{(ing as any).stock_items?.description}</span>
-                      <span style={{ fontSize: 13, color: PRIMARY, fontWeight: 700 }}>Ã {ing.quantity} {(ing as any).stock_items?.unit}</span>
+                      <span style={{ fontSize: 13, color: PRIMARY, fontWeight: 700 }}>× {ing.quantity} {(ing as any).stock_items?.unit}</span>
                       <button onClick={() => removeIngredient(ing.id)} disabled={deletingIng === ing.id}
                         style={{ background: "none", border: "none", color: "#e53935", fontSize: 16, cursor: "pointer" }}>
-                        {deletingIng === ing.id ? "â¦" : "â"}
+                        {deletingIng === ing.id ? "…" : "✕"}
                       </button>
                     </div>
                   ))}
@@ -423,7 +423,7 @@ export default function MenuItemsPage() {
               )}
               <div style={{ background: "#f9f9f9", borderRadius: 12, padding: 12 }}>
                 <div style={{ fontSize: 12, color: "#888", fontWeight: 600, marginBottom: 6 }}>ADD STOCK ITEM</div>
-                <input value={ingSearch} onChange={e => { setIngSearch(e.target.value); setIngSelectedId("") }} placeholder="Search stock itemsâ¦"
+                <input value={ingSearch} onChange={e => { setIngSearch(e.target.value); setIngSelectedId("") }} placeholder="Search stock items…"
                   style={{ width: "100%", padding: "8px 12px", borderRadius: 9, border: "1.5px solid #e0e0e0", fontSize: 13, boxSizing: "border-box", marginBottom: 6 }} />
                 {ingSearch && (
                   <div style={{ maxHeight: 150, overflowY: "auto", border: "1px solid #e0e0e0", borderRadius: 9, background: "#fff", marginBottom: 8 }}>
@@ -442,7 +442,7 @@ export default function MenuItemsPage() {
                     style={{ width: 80, padding: "8px 12px", borderRadius: 9, border: "1.5px solid #e0e0e0", fontSize: 13 }} />
                   <button onClick={addIngredient} disabled={!ingSelectedId || savingIng}
                     style={{ flex: 1, padding: "8px 14px", borderRadius: 9, border: "none", background: ingSelectedId ? PRIMARY : "#ccc", color: "#fff", fontWeight: 700, fontSize: 13, cursor: ingSelectedId ? "pointer" : "not-allowed" }}>
-                    {savingIng ? "Addingâ¦" : "+ Add"}
+                    {savingIng ? "Adding…" : "+ Add"}
                   </button>
                 </div>
               </div>
@@ -450,7 +450,7 @@ export default function MenuItemsPage() {
           )}
           {!editItem && (
             <div style={{ background: "#fffde7", borderRadius: 10, padding: 10, fontSize: 13, color: "#795548", marginTop: 12 }}>
-              ð¡ Save first, then click Edit to build the recipe.
+              💡 Save first, then click Edit to build the recipe.
             </div>
           )}
         </ModalWrap>
