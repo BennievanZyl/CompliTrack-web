@@ -139,6 +139,7 @@ export default function PmixPage() {
   const [parseError, setParseError] = useState('')
   const [importDone, setImportDone] = useState(false)
   const [importSummary, setImportSummary] = useState<{ total: number; matched: number } | null>(null)
+  const [creatingMissing, setCreatingMissing] = useState(false)
 
   useEffect(() => { if (ctxReady && STORE_ID) { loadMenuItems(); loadHistory() } }, [ctxReady, STORE_ID])
 
@@ -163,6 +164,22 @@ export default function PmixPage() {
     if (lines.length === 0) { setParseError('No items found. Make sure you copied from a Family Group or Sales Mix report.'); return }
     const matched = matchItems(lines, menuItems)
     setParsed(matched)
+  }
+
+  async function handleCreateMissing() {
+    if (!parsed) return
+    const unmatched = parsed.filter(p => !p.matched)
+    if (unmatched.length === 0) return
+    setCreatingMissing(true)
+    await supabase.from('menu_items').insert(
+      unmatched.map(p => ({ store_id: STORE_ID, name: p.name, micros_name: p.name, is_active: true }))
+    )
+    // Reload menu items and re-match
+    const { data } = await supabase.from('menu_items').select('id,name,micros_name,category').eq('store_id', STORE_ID).eq('is_active', true)
+    const updated = data ?? []
+    setMenuItems(updated)
+    setParsed(matchItems(parsed.map(p => ({ name: p.name, qty: p.qty, gross: p.gross, avgPrice: p.avgPrice })), updated))
+    setCreatingMissing(false)
   }
 
   async function handleConfirm() {
@@ -295,7 +312,14 @@ export default function PmixPage() {
 
                 {unmatchedCount > 0 && (
                   <div style={{ background: '#fff8e1', border: '1px solid #ffe082', borderRadius: 12, padding: 12, marginBottom: 12, fontSize: 13, color: '#795548' }}>
-                    ⚠️ {unmatchedCount} item{unmatchedCount !== 1 ? 's' : ''} not matched. Go to <strong>Menu Items</strong> and set the Micros Name field to enable auto-matching.
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                      <span style={{ flex: 1 }}>⚠️ {unmatchedCount} item{unmatchedCount !== 1 ? 's' : ''} not matched to any menu item.</span>
+                      <button onClick={handleCreateMissing} disabled={creatingMissing}
+                        style={{ background: '#f57f17', border: 'none', borderRadius: 8, padding: '6px 12px', color: '#fff', fontWeight: 700, fontSize: 12, cursor: creatingMissing ? 'not-allowed' : 'pointer', whiteSpace: 'nowrap' }}>
+                        {creatingMissing ? 'Creating…' : `➕ Create ${unmatchedCount} as menu items`}
+                      </button>
+                    </div>
+                    <div style={{ marginTop: 6, fontSize: 12, color: '#a0522d' }}>New items will be created with no category — edit them in Menu Items afterwards.</div>
                   </div>
                 )}
 
