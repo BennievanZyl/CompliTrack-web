@@ -10,7 +10,7 @@ const DARK = "#0a1f12"
 const CATEGORIES = [
   "MOC Combos","MOC Family Meals","MOC Burgers","MOC Sharing Meals",
   "MOC Mexican Meals","MOC Light Meals","MOC Schwarmas","MOC Sides",
-  "MOC Salads","Beverages","Other",
+  "MOC Salads","MOC Desserts","MOC Kids Meals","Beverages","Other",
 ]
 
 const SKIP_PATTERNS = ["Cond Grp", "No Garnish", "Extra Mochachos Sauce", "Food Prep"]
