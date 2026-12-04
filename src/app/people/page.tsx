@@ -1170,8 +1170,9 @@ export default function PeoplePage() {
                             <button
                               onClick={async () => {
                                 if (!confirm('Delete this attendance record?')) return;
-                                const { error } = await supabase.from('attendance').delete().eq('id', a.id);
+                                const { data: deleted, error } = await supabase.from('attendance').delete().eq('id', a.id).select();
                                 if (error) { setSaveError('Could not delete record: ' + error.message); return; }
+                                if (!deleted || deleted.length === 0) { setSaveError('Could not delete record — you may not have permission. Ask your platform admin to check the attendance table RLS policies.'); return; }
                                 setAttendance(prev => prev.filter(r => r.id !== a.id));
                               }}
                               style={{ fontSize: 12, fontWeight: 700, color: '#dc2626', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 8, padding: '4px 10px', cursor: 'pointer', marginLeft: 4 }}
