@@ -9,7 +9,7 @@ type Employee = { id: string; full_name: string; role: string }
 type EmployeeWage = { id: string; employee_id: string; hourly_rate: number; uif_employee: number; uif_employer: number; tax_rate: number; pay_frequency: string; bank_name?: string; bank_account?: string; bank_branch?: string; id_number?: string }
 type PayrollPeriod = { id: string; period_start: string; period_end: string; pay_frequency: string; status: string }
 type PayrollRun = { id: string; payroll_period_id: string; employee_id: string; hours_worked: number; hourly_rate: number; gross_pay: number; uif_employee: number; uif_employer: number; paye_tax: number; advances_deducted: number; savings_deducted: number; net_pay: number; status: string; normal_hours?: number; sunday_hours?: number; holiday_hours?: number; night_hours?: number }
-type EmployeeAdvance = { id: string; employee_id: string; amount: number; reason?: string; advance_date: string; repayment_status: string; deduct_from_wages: boolean; is_payment?: boolean }
+type EmployeeAdvance = { id: string; employee_id: string; amount: number; reason?: string; advance_date: string; repayment_status: string; deduct_from_wages: boolean; is_payment?: boolean; payroll_period_id?: string }
 type EmployeeSavings = { id: string; employee_id: string; store_id: string; deduction_per_payroll: number; balance: number }
 
 const TAB_STYLE = (active: boolean) => ({ padding: '10px 20px', borderRadius: '10px', fontSize: '13px', fontWeight: '700', cursor: 'pointer', border: 'none', background: active ? '#1a5c38' : 'transparent', color: active ? '#fff' : '#6b7280' })
@@ -156,12 +156,15 @@ export default function WagesPage() {
       const uif_emr = gross * wage.uif_employer
       const paye = gross * wage.tax_rate
 
-      // Only deduct advances marked as outstanding AND deduct_from_wages = true AND taken on/before period end
+      // Deduct: (1) outstanding advances taken on/before period end, plus
+      // (2) direct cash/bank payments (is_payment=true) linked to this period
       const empAdvances = advances.filter(a =>
         a.employee_id === emp.id &&
-        a.repayment_status === 'outstanding' &&
         a.deduct_from_wages === true &&
-        a.advance_date <= selectedPeriod.period_end
+        (
+          (a.repayment_status === 'outstanding' && a.advance_date <= selectedPeriod.period_end) ||
+          (a.is_payment === true && a.payroll_period_id === selectedPeriod.id)
+        )
       )
       const advTotal = empAdvances.reduce((sum, a) => sum + a.amount, 0)
       const empSaving = savings.find(s => s.employee_id === emp.id)
