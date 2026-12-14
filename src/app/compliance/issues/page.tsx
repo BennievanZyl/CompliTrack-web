@@ -21,9 +21,11 @@ type IssueRow = {
   created_at: string
   resolved_at: string | null
   resolution_note: string | null
+  resolved_by_employee_id: string | null
   resolution_photo_url: string | null
   // enriched
   employee_name: string | null
+  resolver_name: string | null
   session_date: string | null
   shift_name: string | null
   store_name: string | null
@@ -59,7 +61,7 @@ export default function IssuesPage() {
 
       // Step 2: collect IDs for enrichment
       const sessionIds  = [...new Set(rawIssues.map((i: any) => i.session_id).filter(Boolean))]
-      const employeeIds = [...new Set(rawIssues.map((i: any) => i.employee_id).filter(Boolean))]
+      const employeeIds = [...new Set(rawIssues.flatMap((i: any) => [i.employee_id, i.resolved_by_employee_id]).filter(Boolean))]
       const itemIds     = [...new Set(rawIssues.map((i: any) => i.checklist_item_id).filter(Boolean))]
 
       const [sessionsRes, employeesRes, itemsRes] = await Promise.all([
@@ -101,11 +103,13 @@ export default function IssuesPage() {
         const shift    = session?.shift_id  ? shiftMap.get(session.shift_id)  : null
         const store    = session?.store_id  ? storeMap.get(session.store_id)  : null
         const employee = issue.employee_id  ? employeeMap.get(issue.employee_id) : null
+        const resolver = issue.resolved_by_employee_id ? employeeMap.get(issue.resolved_by_employee_id) : null
         const itemName = issue.checklist_item_id ? checklistItemMap.get(issue.checklist_item_id) || null : null
 
         return {
           ...issue,
           employee_name:        employee?.full_name || null,
+          resolver_name:        resolver?.full_name || null,
           session_date:         session?.session_date || null,
           shift_name:           shift?.shift_name || null,
           store_name:           store?.name || null,
@@ -347,6 +351,11 @@ export default function IssuesPage() {
                         <span style={{ fontSize: 12, fontWeight: 600, color: issue.status === 'open' ? DANGER : '#16a34a' }}>{issue.employee_name}</span>
                       </div>
                     )}
+                    {issue.status === 'resolved' && (
+                      <span style={{ fontSize: 12, fontWeight: 600, color: '#16a34a' }}>
+                        🔧 Fixed by {issue.resolver_name || 'not recorded'}
+                      </span>
+                    )}
                     {issue.shift_name && (
                       <span style={{ fontSize: 12, color: '#6b7280' }}>🕐 {issue.shift_name}</span>
                     )}
@@ -413,8 +422,14 @@ export default function IssuesPage() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 20 }}>
               {selectedIssue.employee_name && (
                 <div style={{ background: '#f8faf8', borderRadius: 10, padding: '10px 14px' }}>
-                  <div style={{ fontSize: 10, fontWeight: 700, color: '#9ca3af', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Employee</div>
+                  <div style={{ fontSize: 10, fontWeight: 700, color: '#9ca3af', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Responsible</div>
                   <div style={{ fontSize: 14, fontWeight: 700, color: '#111', marginTop: 2 }}>{selectedIssue.employee_name}</div>
+                </div>
+              )}
+              {selectedIssue.status === 'resolved' && (
+                <div style={{ background: '#f0fdf4', borderRadius: 10, padding: '10px 14px' }}>
+                  <div style={{ fontSize: 10, fontWeight: 700, color: '#16a34a', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Fixed by</div>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#111', marginTop: 2 }}>{selectedIssue.resolver_name || 'Not recorded'}</div>
                 </div>
               )}
               {selectedIssue.session_date && (
