@@ -64,21 +64,50 @@ const PAYOUT_CATEGORIES = [
 function fmt(n: number) { return `R ${(n || 0).toFixed(2)}`; }
 
 // ─── HISTORY VIEW (franchisor/franchisee owner) ───────────────────────────────
-function CashUpHistoryView({ storeId, storeName }: { storeId: string; storeName: string }) {
+function CashUpHistoryView({ storeId, storeName, onBack, onOpen }: { storeId: string; storeName: string; onBack?: () => void; onOpen?: (date: string) => void }) {
   const router = useRouter();
   const [history, setHistory] = useState<CashUp[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [payoutsMap, setPayoutsMap] = useState<Record<string, Payout[]>>({});
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [pendingJump, setPendingJump] = useState<string | null>(null);
+  const [jumpMsg, setJumpMsg] = useState('');
 
-  useEffect(() => { loadHistory(); }, []);
+  useEffect(() => { loadHistory(month); }, [month]);
 
-  async function loadHistory() {
+  async function loadHistory(m: string) {
     setLoading(true);
-    const { data } = await supabase.from('cash_ups').select('*').eq('store_id', storeId).order('cash_up_date', { ascending: false }).limit(60);
-    setHistory(data || []);
+    setJumpMsg('');
+    try {
+      const [y, mo] = m.split('-').map(Number);
+      const start = `${m}-01`;
+      const end = mo === 12 ? `${y + 1}-01-01` : `${y}-${String(mo + 1).padStart(2, '0')}-01`;
+      const { data } = await supabase.from('cash_ups').select('*').eq('store_id', storeId).gte('cash_up_date', start).lt('cash_up_date', end).order('cash_up_date', { ascending: false });
+      const rows = data || [];
+      setHistory(rows);
+      if (pendingJump) {
+        const hit = rows.find((r: CashUp) => r.cash_up_date === pendingJump);
+        if (hit) { setExpandedId(hit.id); loadPayouts(hit.id); }
+        else setJumpMsg(`No cash up found for ${pendingJump}`);
+        setPendingJump(null);
+      }
+    } catch (e) { console.error('[cashup] history load failed', e); setHistory([]); }
     setLoading(false);
   }
+
+  function jumpToDate(d: string) {
+    if (!d) return;
+    setPendingJump(d);
+    if (d.slice(0, 7) === month) { // same month: no reload triggered, resolve locally
+      const hit = history.find(r => r.cash_up_date === d);
+      setPendingJump(null);
+      if (hit) { setExpandedId(hit.id); loadPayouts(hit.id); setJumpMsg(''); }
+      else setJumpMsg(`No cash up found for ${d}`);
+    } else setMonth(d.slice(0, 7));
+  }
+
+  const monthVariance = history.reduce((sum, c) => sum + (c.variance || 0), 0);
 
   async function loadPayouts(cashUpId: string) {
     if (payoutsMap[cashUpId]) return;
@@ -99,19 +128,34 @@ function CashUpHistoryView({ storeId, storeName }: { storeId: string; storeName:
       <div style={{ background: `linear-gradient(135deg, ${DARK}, ${PRIMARY})`, padding: '0 32px' }}>
         <div style={{ maxWidth: 900, margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 64 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button onClick={() => router.back()} style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff', borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontSize: 14 }}>Back</button>
-            <span style={{ color: '#fff', fontWeight: 700, fontSize: 18 }}>Cash Up History</span>
+            <button onClick={() => (onBack ? onBack() : router.back())} style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff', borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontSize: 14 }}>Back</button>
+            <span style={{ color: '#fff', fontWeight: 700, fontSize: 18 }}>{onOpen ? 'Look Up Cash Ups' : 'Cash Up History'}</span>
             <span style={{ color: 'rgba(255,255,255,0.5)', fontSize: 14 }}>— {storeName}</span>
           </div>
           <span style={{ color: 'rgba(255,255,255,0.6)', fontSize: 13 }}>Read-only view</span>
         </div>
       </div>
       <div style={{ maxWidth: 900, margin: '0 auto', padding: '32px 24px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'flex-end', background: '#fff', border: '1px solid #eef2ee', borderRadius: 16, padding: 16, marginBottom: 20 }}>
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#374151', marginBottom: 6, textTransform: 'uppercase' as const, letterSpacing: '0.5px' }}>Month</div>
+            <input type="month" value={month} onChange={e => e.target.value && setMonth(e.target.value)} style={{ padding: '10px 12px', border: '1.5px solid #d1d5db', borderRadius: 10, fontSize: 15, fontWeight: 600 }} />
+          </div>
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: '#374151', marginBottom: 6, textTransform: 'uppercase' as const, letterSpacing: '0.5px' }}>Jump to a date</div>
+            <input type="date" onChange={e => jumpToDate(e.target.value)} style={{ padding: '10px 12px', border: '1.5px solid #d1d5db', borderRadius: 10, fontSize: 15, fontWeight: 600 }} />
+          </div>
+          <div style={{ marginLeft: 'auto', textAlign: 'right' as const, fontSize: 13, color: '#666' }}>
+            <div><strong style={{ color: '#333' }}>{history.length}</strong> cash up{history.length === 1 ? '' : 's'} in this month</div>
+            <div>Total variance: <strong style={{ color: vColor(monthVariance) }}>{monthVariance === 0 ? 'R 0.00' : (monthVariance < 0 ? '-' : '+') + fmt(Math.abs(monthVariance))}</strong></div>
+          </div>
+        </div>
+        {jumpMsg && <div style={{ background: '#fff8e1', color: '#92400e', borderRadius: 10, padding: '10px 14px', fontSize: 13, marginBottom: 16 }}>{jumpMsg}</div>}
         {loading && <div style={{ textAlign: 'center', padding: 80, color: '#666' }}>Loading cash ups...</div>}
         {!loading && history.length === 0 && (
           <div style={{ textAlign: 'center', padding: 80, background: '#fff', borderRadius: 20, border: '1px solid #eef2ee' }}>
             <div style={{ fontSize: 40, marginBottom: 12 }}>💰</div>
-            <div style={{ fontWeight: 600, color: '#333', fontSize: 18 }}>No cash ups yet</div>
+            <div style={{ fontWeight: 600, color: '#333', fontSize: 18 }}>No cash ups in this month</div>
           </div>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -193,6 +237,11 @@ function CashUpHistoryView({ storeId, storeName }: { storeId: string; storeName:
                         </div>
                       </div>
                     )}
+                    {onOpen && (
+                      <div style={{ marginBottom: 16 }}>
+                        <button onClick={() => onOpen(c.cash_up_date)} style={{ background: PRIMARY, color: '#fff', border: 'none', borderRadius: 10, padding: '10px 18px', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>Open full cash up</button>
+                      </div>
+                    )}
                     <div style={{ background: (c.variance || 0) === 0 ? '#e8f5e9' : (c.variance || 0) > 0 ? '#fff8e1' : '#fdecea', borderRadius: 12, padding: '14px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: `2px solid ${vc}` }}>
                       <span style={{ fontWeight: 700, color: vc, fontSize: 14 }}>VARIANCE</span>
                       <div style={{ textAlign: 'right' as const }}>
@@ -212,7 +261,7 @@ function CashUpHistoryView({ storeId, storeName }: { storeId: string; storeName:
 }
 
 // ─── WIZARD (store manager) ───────────────────────────────────────────────────
-function CashUpWizard({ storeId, orgId, storeName }: { storeId: string; orgId: string; storeName: string }) {
+function CashUpWizard({ storeId, orgId, storeName, initialDate, onBack }: { storeId: string; orgId: string; storeName: string; initialDate?: string; onBack?: () => void }) {
   const router = useRouter();
   const [cashUp, setCashUp] = useState<CashUp | null>(null);
   const [history, setHistory] = useState<CashUp[]>([]);
@@ -229,6 +278,7 @@ function CashUpWizard({ storeId, orgId, storeName }: { storeId: string; orgId: s
   const [payoutSaving, setPayoutSaving] = useState(false);
 
   const [cashUpDate, setCashUpDate] = useState(() => {
+    if (initialDate && /^\d{4}-\d{2}-\d{2}$/.test(initialDate)) return initialDate;
     // Default to yesterday if before 10am (overnight shift), otherwise today
     const now = new Date();
     const useYesterday = now.getHours() < 10;
@@ -343,7 +393,8 @@ function CashUpWizard({ storeId, orgId, storeName }: { storeId: string; orgId: s
     setTillDenoms([{ r200: 0, r100: 0, r50: 0, r20: 0, r10: 0, r5: 0, r2: 0, r1: 0, r050: 0, r020: 0, r010: 0, r005: 0 }]);
     setRecon({ previous_float: '', eft_total: '', pos_slip_total: '', voids: '', banked: false, bank_deposit_amount: '', bank_reference: '' });
     setNotes(''); setPayouts([]); setActiveStep(1);
-    await loadCashUp(newDate);
+    try { await loadCashUp(newDate); }
+    catch (e) { console.error('[cashup] failed to load', newDate, e); setLoading(false); }
   }
 
   function handleNumTillsChange(n: number) {
@@ -366,9 +417,10 @@ function CashUpWizard({ storeId, orgId, storeName }: { storeId: string; orgId: s
 
   function populateForm(c: CashUp) {
     setBankDenoms({ r200: c.r200 || 0, r100: c.r100 || 0, r50: c.r50 || 0, r20: c.r20 || 0, r10: c.r10 || 0, r5: c.r5 || 0, r2: c.r2 || 0, r1: c.r1 || 0, r050: c.r050 || 0, r020: c.r020 || 0, r010: c.r010 || 0, r005: c.r005 || 0 });
-    setFloatDenoms({ r200: c.float_r200, r100: c.float_r100, r50: c.float_r50, r20: c.float_r20, r10: c.float_r10, r5: c.float_r5, r2: c.float_r2, r1: c.float_r1, r050: c.float_r050, r020: c.float_r020, r010: c.float_r010, r005: c.float_r005 });
-    setRecon({ previous_float: c.previous_float.toString(), eft_total: c.eft_total.toString(), pos_slip_total: c.pos_slip_total.toString(), voids: c.voids.toString(), banked: c.banked, bank_deposit_amount: c.bank_deposit_amount?.toString() || '', bank_reference: c.bank_reference || '' });
-    setPerf({ customer_count: c.customer_count.toString() });
+    setFloatDenoms({ r200: c.float_r200 || 0, r100: c.float_r100 || 0, r50: c.float_r50 || 0, r20: c.float_r20 || 0, r10: c.float_r10 || 0, r5: c.float_r5 || 0, r2: c.float_r2 || 0, r1: c.float_r1 || 0, r050: c.float_r050 || 0, r020: c.float_r020 || 0, r010: c.float_r010 || 0, r005: c.float_r005 || 0 });
+    // Older rows can have NULL numeric columns — never call .toString() on them directly
+    setRecon({ previous_float: String(c.previous_float ?? 0), eft_total: String(c.eft_total ?? 0), pos_slip_total: String(c.pos_slip_total ?? 0), voids: String(c.voids ?? 0), banked: !!c.banked, bank_deposit_amount: c.bank_deposit_amount != null ? String(c.bank_deposit_amount) : '', bank_reference: c.bank_reference || '' });
+    setPerf({ customer_count: String(c.customer_count ?? 0) });
     setNotes(c.notes || '');
     setSignedByName(c.signed_by_name || '');
   }
@@ -741,7 +793,7 @@ function CashUpWizard({ storeId, orgId, storeName }: { storeId: string; orgId: s
       <div style={{ background: `linear-gradient(135deg, ${DARK}, ${PRIMARY})`, padding: '0 32px' }}>
         <div style={{ maxWidth: 1100, margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 64 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button onClick={() => router.push('/dashboard')} style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff', borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontSize: 14 }}>Back</button>
+            <button onClick={() => (onBack ? onBack() : router.push('/dashboard'))} style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff', borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontSize: 14 }}>Back</button>
             <span style={{ color: '#fff', fontWeight: 700, fontSize: 18 }}>Cash Up</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -810,8 +862,8 @@ function CashUpWizard({ storeId, orgId, storeName }: { storeId: string; orgId: s
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12, marginBottom: 20, padding: 16, background: '#f8faf8', borderRadius: 12 }}>
                     <div>
                       <div style={{ fontSize: 12, fontWeight: 700, color: '#374151', marginBottom: 6, textTransform: 'uppercase' as const, letterSpacing: '0.5px' }}>Cash-Up Date</div>
-                      <input type="date" value={cashUpDate} onChange={e => handleDateChange(e.target.value)} disabled={readOnly}
-                        style={{ width: '100%', padding: '10px 12px', border: '1.5px solid #d1d5db', borderRadius: 10, fontSize: 15, fontWeight: 600, boxSizing: 'border-box' as const, background: readOnly ? '#f3f4f6' : '#fff' }} />
+                      <input type="date" value={cashUpDate} onChange={e => e.target.value && handleDateChange(e.target.value)}
+                        style={{ width: '100%', padding: '10px 12px', border: '1.5px solid #d1d5db', borderRadius: 10, fontSize: 15, fontWeight: 600, boxSizing: 'border-box' as const, background: '#fff' }} />
                       <div style={{ fontSize: 11, color: '#9ca3af', marginTop: 4 }}>
                         {cashUpDate === new Date().toISOString().split('T')[0] ? '📅 Today' :
                          cashUpDate === (() => { const d = new Date(); d.setDate(d.getDate()-1); return d.toISOString().split('T')[0]; })() ? '🌙 Yesterday (overnight shift)' : '📆 ' + cashUpDate}
@@ -1197,12 +1249,18 @@ function CashUpWizard({ storeId, orgId, storeName }: { storeId: string; orgId: s
 // ─── ROOT — detects role and renders correct view ─────────────────────────────
 function CashUpContent() {
   const searchParams = useSearchParams();
+  const router = useRouter();
   const storeParam = searchParams.get('store');
   const [role, setRole] = useState<string | null>(null);
   const [storeId, setStoreId] = useState('');
   const [orgId, setOrgId] = useState('');
   const [storeName, setStoreName] = useState('');
   const [ready, setReady] = useState(false);
+  const [view, setView] = useState<'choose' | 'new' | 'lookup'>(() => {
+    const m = searchParams.get('mode');
+    return m === 'new' || searchParams.get('date') ? 'new' : m === 'lookup' ? 'lookup' : 'choose';
+  });
+  const [openDate, setOpenDate] = useState<string | undefined>(searchParams.get('date') || undefined);
 
   useEffect(() => { detectContext(); }, []);
 
@@ -1229,7 +1287,36 @@ function CashUpContent() {
   const isFranchisor = role === 'franchisor_admin' || role === 'platform_admin';
   const isFranchiseeOwner = role === 'franchisee_owner';
   if ((isFranchisor || isFranchiseeOwner) && storeParam) return <CashUpHistoryView storeId={storeId} storeName={storeName} />;
-  return <CashUpWizard storeId={storeId} orgId={orgId} storeName={storeName} />;
+  if (view === 'lookup') {
+    return <CashUpHistoryView storeId={storeId} storeName={storeName} onBack={() => setView('choose')} onOpen={d => { setOpenDate(d); setView('new'); }} />;
+  }
+  if (view === 'new') {
+    return <CashUpWizard key={openDate || 'default'} storeId={storeId} orgId={orgId} storeName={storeName} initialDate={openDate} onBack={() => { setOpenDate(undefined); setView('choose'); }} />;
+  }
+  const card = { background: '#fff', border: '1px solid #eef2ee', borderRadius: 20, padding: 32, cursor: 'pointer', textAlign: 'left' as const, boxShadow: '0 2px 8px rgba(0,0,0,0.05)', fontFamily: 'inherit' };
+  return (
+    <div style={{ minHeight: '100vh', background: '#f8faf8', fontFamily: 'system-ui, sans-serif' }}>
+      <div style={{ background: `linear-gradient(135deg, ${DARK}, ${PRIMARY})`, padding: '0 32px' }}>
+        <div style={{ maxWidth: 900, margin: '0 auto', display: 'flex', alignItems: 'center', gap: 12, height: 64 }}>
+          <button onClick={() => router.push('/dashboard')} style={{ background: 'rgba(255,255,255,0.15)', border: 'none', color: '#fff', borderRadius: 8, padding: '6px 14px', cursor: 'pointer', fontSize: 14 }}>Back</button>
+          <span style={{ color: '#fff', fontWeight: 700, fontSize: 18 }}>Cash Up</span>
+          <span style={{ color: 'rgba(255,255,255,0.5)', fontSize: 14 }}>— {storeName}</span>
+        </div>
+      </div>
+      <div style={{ maxWidth: 900, margin: '0 auto', padding: '48px 24px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 24 }}>
+        <button onClick={() => setView('new')} style={card}>
+          <div style={{ fontSize: 40, marginBottom: 12 }}>💰</div>
+          <div style={{ fontWeight: 800, fontSize: 20, color: '#333', marginBottom: 6 }}>New Cash Up</div>
+          <div style={{ fontSize: 14, color: '#666' }}>Count the till and sign off today's cash up.</div>
+        </button>
+        <button onClick={() => setView('lookup')} style={card}>
+          <div style={{ fontSize: 40, marginBottom: 12 }}>🔎</div>
+          <div style={{ fontWeight: 800, fontSize: 20, color: '#333', marginBottom: 6 }}>Look Up Cash Ups</div>
+          <div style={{ fontSize: 14, color: '#666' }}>Browse any month or jump to a date to check old cash ups.</div>
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export default function CashUpPage() {
