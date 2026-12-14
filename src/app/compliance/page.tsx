@@ -1196,6 +1196,19 @@ export default function CompliancePage() {
               </div>
             </div>
 
+            {/* ── Report link when no PDF was generated ── */}
+            {!session.pdf_report_url && session.status === 'signed_off' && (
+              <div style={{ background: '#fffbeb', border: '1.5px solid #fde68a', borderRadius: 14, padding: '14px 20px', marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <div style={{ fontWeight: 700, color: '#92400e', fontSize: 14 }}>No PDF was saved for this session</div>
+                  <div style={{ fontSize: 12, color: '#b45309' }}>You can still open the online report and print or save it.</div>
+                </div>
+                <a href={`/compliance/report/${session.id}`} target="_blank" rel="noopener noreferrer" style={{ padding: '8px 18px', background: PRIMARY, color: '#fff', borderRadius: 10, fontSize: 13, fontWeight: 700, textDecoration: 'none' }}>
+                  View report ↗
+                </a>
+              </div>
+            )}
+
             {/* ── PDF download ── */}
             {session.pdf_report_url && (
               <div style={{ background: '#f0fdf4', border: '1.5px solid #bbf7d0', borderRadius: 14, padding: '14px 20px', marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -1249,6 +1262,8 @@ export default function CompliancePage() {
                           <td style={{ padding: '12px 20px' }}>
                             {item.pdf_report_url ? (
                               <a href={item.pdf_report_url} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, fontWeight: 700, color: PRIMARY, textDecoration: 'none' }}>Download ↗</a>
+                            ) : item.status === 'signed_off' ? (
+                              <a href={`/compliance/report/${item.id}`} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, fontWeight: 700, color: PRIMARY, textDecoration: 'none' }}>View report ↗</a>
                             ) : (
                               <span style={{ fontSize: 12, color: '#d1d5db' }}>—</span>
                             )}
