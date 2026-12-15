@@ -178,6 +178,7 @@ export default function CompliancePage() {
   const [temperatures, setTemperatures] = useState<TempLog[]>([])
   const [issues, setIssues] = useState<ComplianceIssue[]>([])
   const [roster, setRoster] = useState<RosterMember[]>([])
+  const [viewIssue, setViewIssue] = useState<ComplianceIssue | null>(null)
   const [crews, setCrews] = useState<{ morning: RosterMember[]; afternoon: RosterMember[] }>({ morning: [], afternoon: [] })
   const [handovers, setHandovers] = useState<HandoverInfo[]>([])
   const [pointsCalculated, setPointsCalculated] = useState(false)
@@ -1067,12 +1068,48 @@ export default function CompliancePage() {
                       </div>
                     ) : (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                        {viewIssue && (
+                          <div onClick={() => setViewIssue(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+                            <div onClick={e => e.stopPropagation()} style={{ background: '#fff', borderRadius: 18, padding: 22, width: '100%', maxWidth: 520, maxHeight: '90vh', overflowY: 'auto' }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                                <span style={{ fontSize: 11, fontWeight: 700, padding: '3px 10px', borderRadius: 100, background: viewIssue.status === 'open' ? '#fee2e2' : '#dcfce7', color: viewIssue.status === 'open' ? '#dc2626' : '#16a34a' }}>
+                                  {viewIssue.status === 'open' ? '⚠️ OPEN' : '✓ RESOLVED'}
+                                </span>
+                                <button onClick={() => setViewIssue(null)} style={{ background: '#f3f4f6', border: 'none', borderRadius: 8, padding: '6px 12px', cursor: 'pointer', fontSize: 14, color: '#374151' }}>✕</button>
+                              </div>
+                              {viewIssue.photo_url && (
+                                <img src={viewIssue.photo_url} alt="Issue" style={{ width: '100%', borderRadius: 14, objectFit: 'cover', maxHeight: 280, marginBottom: 14, border: '1.5px solid #e5e7eb' }} />
+                              )}
+                              {viewIssue.checklist_item_name && <div style={{ fontSize: 12, fontWeight: 700, color: '#6b7280', marginBottom: 4 }}>{viewIssue.checklist_item_name}</div>}
+                              <div style={{ fontSize: 16, fontWeight: 700, color: '#111', marginBottom: 14 }}>{viewIssue.description}</div>
+                              <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 13, color: '#374151' }}>
+                                <div><span style={{ fontSize: 11, fontWeight: 700, color: '#9ca3af' }}>RESPONSIBLE</span><div style={{ fontWeight: 700 }}>{viewIssue.employee_name || 'Not recorded'}</div></div>
+                                <div><span style={{ fontSize: 11, fontWeight: 700, color: '#9ca3af' }}>RAISED</span><div>{new Date(viewIssue.created_at).toLocaleString('en-ZA', { dateStyle: 'medium', timeStyle: 'short' })}</div></div>
+                                {viewIssue.status === 'resolved' && (
+                                  <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 12, padding: 12 }}>
+                                    <span style={{ fontSize: 11, fontWeight: 700, color: '#16a34a' }}>FIXED BY</span>
+                                    <div style={{ fontWeight: 700, color: '#166534' }}>{viewIssue.resolver_name || 'Not recorded'}</div>
+                                    {viewIssue.resolved_at && <div style={{ fontSize: 12, color: '#6b7280' }}>{new Date(viewIssue.resolved_at).toLocaleString('en-ZA', { dateStyle: 'medium', timeStyle: 'short' })}</div>}
+                                    {viewIssue.resolution_note && <div style={{ marginTop: 6 }}>{viewIssue.resolution_note}</div>}
+                                    {viewIssue.resolution_photo_url && <img src={viewIssue.resolution_photo_url} alt="Resolution" style={{ width: '100%', borderRadius: 10, marginTop: 8, maxHeight: 220, objectFit: 'cover' }} />}
+                                  </div>
+                                )}
+                              </div>
+                              {viewIssue.status === 'open' && (
+                                <button onClick={() => router.push('/compliance/issues')} style={{ marginTop: 16, width: '100%', padding: '11px 16px', background: PRIMARY, color: '#fff', border: 'none', borderRadius: 10, fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
+                                  Resolve in Flagged Issues →
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
                         {/* Open issues first */}
                         {issues.filter(i => i.status === 'open').length > 0 && (
                           <div style={{ fontSize: 12, fontWeight: 700, color: '#dc2626', textTransform: 'uppercase', letterSpacing: '0.5px', marginBottom: 4 }}>⚠️ Open Issues</div>
                         )}
                         {issues.filter(i => i.status === 'open').map(issue => (
-                          <div key={issue.id} style={{ background: '#fff5f5', border: '1.5px solid #fecaca', borderRadius: 14, padding: '14px 16px', display: 'flex', gap: 14 }}>
+                          <div key={issue.id} onClick={() => setViewIssue(issue)} style={{ background: '#fff5f5', border: '1.5px solid #fecaca', borderRadius: 14, padding: '14px 16px', display: 'flex', gap: 14, cursor: 'pointer' }}>
                             {issue.photo_url && (
                               <img src={issue.photo_url} alt="Issue" style={{ width: 72, height: 72, borderRadius: 10, objectFit: 'cover', flexShrink: 0, border: '1px solid #fca5a5' }} />
                             )}
@@ -1105,7 +1142,7 @@ export default function CompliancePage() {
                           <div style={{ fontSize: 12, fontWeight: 700, color: '#16a34a', textTransform: 'uppercase', letterSpacing: '0.5px', margin: '8px 0 4px' }}>✓ Resolved</div>
                         )}
                         {issues.filter(i => i.status === 'resolved').map(issue => (
-                          <div key={issue.id} style={{ background: '#f0fdf4', border: '1.5px solid #bbf7d0', borderRadius: 14, padding: '14px 16px', display: 'flex', gap: 14 }}>
+                          <div key={issue.id} onClick={() => setViewIssue(issue)} style={{ background: '#f0fdf4', border: '1.5px solid #bbf7d0', borderRadius: 14, padding: '14px 16px', display: 'flex', gap: 14, cursor: 'pointer' }}>
                             {issue.photo_url && (
                               <img src={issue.photo_url} alt="Issue" style={{ width: 72, height: 72, borderRadius: 10, objectFit: 'cover', flexShrink: 0, border: '1px solid #86efac' }} />
                             )}
