@@ -123,6 +123,18 @@ type RosterMember = {
   avatar_url: string | null
 }
 
+type HandoverInfo = {
+  id: string
+  handed_over_at: string
+  from_phase: number
+  to_phase: number
+  note: string | null
+  open_issues_count: number
+  carried_count: number
+  method: string
+  by_name: string | null
+}
+
 type ShiftInfo = {
   id: string
   shift_name: string
@@ -166,6 +178,8 @@ export default function CompliancePage() {
   const [temperatures, setTemperatures] = useState<TempLog[]>([])
   const [issues, setIssues] = useState<ComplianceIssue[]>([])
   const [roster, setRoster] = useState<RosterMember[]>([])
+  const [crews, setCrews] = useState<{ morning: RosterMember[]; afternoon: RosterMember[] }>({ morning: [], afternoon: [] })
+  const [handovers, setHandovers] = useState<HandoverInfo[]>([])
   const [pointsCalculated, setPointsCalculated] = useState(false)
   const [pointsCalculating, setPointsCalculating] = useState(false)
   const [pointsSummary, setPointsSummary] = useState<{ name: string; points: number; reason: string }[] | null>(null)
@@ -314,7 +328,7 @@ export default function CompliancePage() {
         .eq('session_id', sessionId)
         .order('created_at', { ascending: false }),
       supabase.from('session_roster')
-        .select('employee_id')
+        .select('employee_id, shift_phase')
         .eq('session_id', sessionId),
     ])
 
@@ -362,6 +376,37 @@ export default function CompliancePage() {
         return emp ? { employee_id: empId, full_name: emp.full_name, role: emp.role || null, avatar_url: emp.avatar_url || null } : null
       })
       .filter(Boolean) as RosterMember[]
+
+    // Morning crew = phase 1 or no phase; afternoon crew = phase 2. A person on a double appears in both.
+    const morningIds = new Set(rawRoster.filter((r: any) => r.shift_phase !== 2).map((r: any) => r.employee_id))
+    const afternoonIds = new Set(rawRoster.filter((r: any) => r.shift_phase === 2).map((r: any) => r.employee_id))
+    setCrews({
+      morning: rosterMembers.filter(m => morningIds.has(m.employee_id)),
+      afternoon: rosterMembers.filter(m => afternoonIds.has(m.employee_id)),
+    })
+
+    // Handover records into this session (written by the app's handover function)
+    const { data: hRows } = await supabase.from('shift_handovers')
+      .select('id, handed_over_at, from_phase, to_phase, note, open_issues_count, carried_issue_ids, method, handed_over_by_employee_id')
+      .eq('to_session_id', sessionId)
+      .order('handed_over_at', { ascending: true })
+    const byIds = [...new Set((hRows || []).map((h: any) => h.handed_over_by_employee_id).filter(Boolean))] as string[]
+    const missingByIds = byIds.filter(id => !employeeMap.has(id))
+    if (missingByIds.length > 0) {
+      const { data: byEmps } = await supabase.from('employees').select('id, full_name, role, avatar_url').in('id', missingByIds)
+      ;(byEmps || []).forEach((e: any) => employeeMap.set(e.id, e))
+    }
+    setHandovers((hRows || []).map((h: any) => ({
+      id: h.id,
+      handed_over_at: h.handed_over_at,
+      from_phase: h.from_phase,
+      to_phase: h.to_phase,
+      note: h.note || null,
+      open_issues_count: h.open_issues_count || 0,
+      carried_count: (h.carried_issue_ids || []).length,
+      method: h.method || 'manual',
+      by_name: h.handed_over_by_employee_id ? employeeMap.get(h.handed_over_by_employee_id)?.full_name || null : null,
+    })))
 
     setIssues(enrichedIssues)
     setRoster(rosterMembers)
@@ -707,19 +752,51 @@ export default function CompliancePage() {
               </div>
             )}
             {shiftInfo && roster.length > 0 && <div style={{ width: 1, height: 32, background: '#e5e7eb' }} />}
-            {roster.length > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: '#9ca3af' }}>ON SHIFT:</span>
-                {roster.map(m => (
-                  <div key={m.employee_id} style={{ display: 'flex', alignItems: 'center', gap: 5, background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 100, padding: '3px 10px 3px 5px' }}>
-                    <div style={{ width: 20, height: 20, borderRadius: '50%', background: PRIMARY, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 700, color: '#fff', flexShrink: 0 }}>
-                      {m.full_name.charAt(0).toUpperCase()}
-                    </div>
-                    <span style={{ fontSize: 11, fontWeight: 600, color: '#166534' }}>{m.full_name.split(' ')[0]}</span>
+            {roster.length > 0 && (() => {
+              const chip = (m: RosterMember, bg: string, border: string, dot: string, text: string) => (
+                <div key={m.employee_id} style={{ display: 'flex', alignItems: 'center', gap: 5, background: bg, border: `1px solid ${border}`, borderRadius: 100, padding: '3px 10px 3px 5px' }}>
+                  <div style={{ width: 20, height: 20, borderRadius: '50%', background: dot, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, fontWeight: 700, color: '#fff', flexShrink: 0 }}>
+                    {m.full_name.charAt(0).toUpperCase()}
                   </div>
-                ))}
-              </div>
-            )}
+                  <span style={{ fontSize: 11, fontWeight: 600, color: text }}>{m.full_name.split(' ')[0]}</span>
+                </div>
+              )
+              const hoTime = (iso: string) => new Date(iso).toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Johannesburg' })
+              if (crews.afternoon.length === 0) {
+                return (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: '#9ca3af' }}>ON SHIFT:</span>
+                    {roster.map(m => chip(m, '#f0fdf4', '#bbf7d0', PRIMARY, '#166534'))}
+                  </div>
+                )
+              }
+              const afternoonHandover = handovers.find(h => h.to_phase === 2)
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: '#9ca3af', minWidth: 118 }}>
+                      MORNING{afternoonHandover ? ` · ended ${hoTime(afternoonHandover.handed_over_at)}` : ''}:
+                    </span>
+                    {crews.morning.length === 0
+                      ? <span style={{ fontSize: 11, color: '#9ca3af' }}>No one recorded</span>
+                      : crews.morning.map(m => chip(m, '#f3f4f6', '#e5e7eb', '#9ca3af', '#6b7280'))}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: '#166534', minWidth: 118 }}>AFTERNOON:</span>
+                    {crews.afternoon.map(m => chip(m, '#f0fdf4', '#bbf7d0', PRIMARY, '#166534'))}
+                  </div>
+                  {handovers.map(h => (
+                    <div key={h.id} style={{ fontSize: 11, color: '#6b7280' }}>
+                      🔁 {h.to_phase === 2 ? 'Morning → Afternoon' : 'Afternoon → Morning'} handover at {hoTime(h.handed_over_at)}
+                      {h.by_name ? ` by ${h.by_name}` : ''}
+                      {h.method === 'late' ? ' (recorded late)' : ''}
+                      {h.open_issues_count > 0 ? ` · ${h.open_issues_count} open issue${h.open_issues_count !== 1 ? 's' : ''}${h.carried_count > 0 ? `, ${h.carried_count} carried` : ''}` : ''}
+                      {h.note ? ` · “${h.note}”` : ''}
+                    </div>
+                  ))}
+                </div>
+              )
+            })()}
           </div>
         )}
 
