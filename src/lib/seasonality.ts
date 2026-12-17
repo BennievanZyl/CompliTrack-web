@@ -64,6 +64,12 @@ export function isFlatDate(dateStr: string): boolean {
   return !!DEC_BINS.find(b => day >= b.from && day <= b.to)?.flat
 }
 
+/** Normal weekday shape from 2025, indexed by JS getDay() (Sun..Sat); averages 1.0. */
+export const WEEKDAY_INDEX = [1.064, 0.742, 0.749, 0.767, 0.89, 1.481, 1.309]
+
+/** How much of the normal weekday shape survives on festive days (backtest on Dec 2025: 0.2-0.35 was best). */
+export const FESTIVE_WEEKDAY_WEIGHT = 0.3
+
 export function isClosedDate(dateStr: string): boolean {
   return CLOSED_DATES.has(dateStr.substring(5, 10))
 }

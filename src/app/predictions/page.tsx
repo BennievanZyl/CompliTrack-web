@@ -3,7 +3,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useRouter } from 'next/navigation'
 import { useStoreContext } from '@/lib/store-context'
-import { seasonIndex, isClosedDate, isFlatDate, LAST_YEAR_MONTH_TOTAL } from '@/lib/seasonality'
+import { seasonIndex, isClosedDate, isFlatDate, WEEKDAY_INDEX, FESTIVE_WEEKDAY_WEIGHT, LAST_YEAR_MONTH_TOTAL } from '@/lib/seasonality'
 
 const PRIMARY = '#1a5c38'
 const DARK    = '#0a1f12'
@@ -165,7 +165,8 @@ function predictDow(
     if (win.length >= 14) {
       const lvl  = win.reduce((s, r) => s + r.cash_up_total, 0) / win.length
       const sIdx = win.reduce((s, r) => { const x = seasonIndex(r.cash_up_date); return s + (x > 0 ? x : 1) }, 0) / win.length
-      const mid  = Math.round(lvl * (seasonIndex(targetDateStr) / sIdx) / 10) * 10
+      const shape = 1 + FESTIVE_WEEKDAY_WEIGHT * (WEEKDAY_INDEX[dow] - 1)   // a little of the normal Fri/Sat lift and Sun/Mon dip
+      const mid  = Math.round(lvl * (seasonIndex(targetDateStr) / sIdx) * shape / 10) * 10
       const cust = win.reduce((s, r) => s + r.customer_count, 0) / win.length
       return {
         dow, label: DOW_FULL[dow], mid,
@@ -492,7 +493,7 @@ function DomTag({ effect, samples, cat, spillover }: { effect: number; samples: 
   } else if (cat === 'preend') {
     label = up ? `↑ Pre-payday +${totalEffect}%` : `↓ Pre-payday ${totalEffect}%`
   } else {
-    label = up ? `↑ Month-end +${totalEffect}%` : `↓ Early month ${totalEffect}%`
+    label = up ? `↑ Month-end +${totalEffect}%` : `↓ ${cat === 'early' ? 'Early month' : 'Mid-month'} ${totalEffect}%`
   }
 
   if (samples < 1 && spillover === 0) return null
@@ -879,7 +880,7 @@ export default function PredictionsPage() {
                               ? `📅 Payday spillover: this ${DOW_FULL[todayDow]} is adjacent to a month-end payday landing on a weekend (+${todayPred.spilloverBoost}% estimated).`
                               : todayPred.domEffect > 0
                                 ? `📅 Month-end effect: historically ${DOW_FULL[todayDow]}s in the last 10 days of the month trade ${todayPred.domEffect}% above average.`
-                                : `📅 Early-month pattern: historically ${DOW_FULL[todayDow]}s in the first 10 days trade ${Math.abs(todayPred.domEffect)}% below average.`
+                                : `📅 ${todayPred.domCat === 'early' ? 'Early-month pattern: historically ' + DOW_FULL[todayDow] + 's in the first 10 days' : 'Mid-month pattern: historically ' + DOW_FULL[todayDow] + 's between the 11th and 19th'} trade ${Math.abs(todayPred.domEffect)}% below average.`
                           }
                         </div>
                       )}
@@ -1013,9 +1014,26 @@ export default function PredictionsPage() {
                 Historical Averages by Day
               </h2>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 12 }}>
-                {weekPreds.map((pred, dow) => {
-                  if (!pred) return null
-                  const totalEffect = pred.domEffect + pred.spilloverBoost
+                {Array.from({ length: 7 }, (_, dow) => {
+                  // True history: the last 12 trading days that fell on this weekday (no forecast adjustments)
+                  const rows = history
+                    .filter(r => new Date(r.cash_up_date + 'T12:00:00').getDay() === dow && r.cash_up_total > 0)
+                    .sort((a, b) => b.cash_up_date.localeCompare(a.cash_up_date))
+                    .slice(0, 12)
+                  if (rows.length === 0) return null
+                  const n     = rows.length
+                  const avg   = rows.reduce((s, r) => s + r.cash_up_total, 0) / n
+                  const cust  = rows.reduce((s, r) => s + r.customer_count, 0) / n
+                  const sd    = Math.sqrt(rows.reduce((s, r) => s + Math.pow(r.cash_up_total - avg, 2), 0) / n)
+                  const lo    = Math.max(0, avg - sd)
+                  const hi    = avg + sd
+                  const histMax = Math.max(...Array.from({ length: 7 }, (_, d) => {
+                    const rr = history.filter(r => new Date(r.cash_up_date + 'T12:00:00').getDay() === d && r.cash_up_total > 0).slice(0, 12)
+                    if (rr.length === 0) return 0
+                    const m = rr.reduce((s, r) => s + r.cash_up_total, 0) / rr.length
+                    const v = Math.sqrt(rr.reduce((s, r) => s + Math.pow(r.cash_up_total - m, 2), 0) / rr.length)
+                    return m + v
+                  }), 1) * 1.05
                   return (
                     <div key={dow} style={{ background: '#fff', borderRadius: 16, padding: '20px 24px', border: '1.5px solid #e8f0e8', display: 'flex', alignItems: 'center', gap: 16 }}>
                       <div style={{ width: 48, height: 48, borderRadius: 14, background: dow === todayDow ? PRIMARY : '#f0f4f0', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
@@ -1023,18 +1041,11 @@ export default function PredictionsPage() {
                       </div>
                       <div style={{ flex: 1 }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                          <span style={{ fontSize: 16, fontWeight: 800 }}>{cur(pred.mid)}</span>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                            {Math.abs(totalEffect) > 2 && (
-                              <span style={{ fontSize: 11, color: totalEffect > 0 ? '#16a34a' : '#9ca3af', fontWeight: 700 }}>
-                                {totalEffect > 0 ? `↑ +${totalEffect}%` : `↓ ${totalEffect}%`}
-                              </span>
-                            )}
-                            <span style={{ fontSize: 12, color: '#9ca3af' }}>{pred.samples} pts</span>
-                          </div>
+                          <span style={{ fontSize: 16, fontWeight: 800 }}>{cur(avg)}</span>
+                          <span style={{ fontSize: 12, color: '#9ca3af' }}>last {n} {DOW_FULL[dow]}s</span>
                         </div>
-                        <div style={{ fontSize: 12, color: '#6b7280' }}>~{pred.customers} customers · {cur(pred.avgTicket)} avg ticket</div>
-                        <RangeBar min={pred.min} mid={pred.mid} max={pred.max} globalMax={globalMax} />
+                        <div style={{ fontSize: 12, color: '#6b7280' }}>~{Math.round(cust)} customers · {cur(cust > 0 ? avg / cust : 0)} avg ticket</div>
+                        <RangeBar min={lo} mid={avg} max={hi} globalMax={histMax} />
                       </div>
                     </div>
                   )
