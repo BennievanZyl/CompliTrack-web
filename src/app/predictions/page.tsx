@@ -900,8 +900,12 @@ export default function PredictionsPage() {
                 Weekly Outlook
               </h2>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: 10 }}>
-                {weekPreds.map((pred, dow) => {
-                  const isToday = dow === todayDow
+                {/* the next 7 days in date order, starting today */}
+                {Array.from({ length: 7 }, (_, k) => (todayDow + k) % 7).map((dow, k) => {
+                  const pred    = weekPreds[dow] ?? null
+                  const isToday = k === 0
+                  const dateObj = new Date(); dateObj.setDate(dateObj.getDate() + k)
+                  const dateLbl = dateObj.toLocaleDateString('en-ZA', { day: 'numeric', month: 'short' })
                   if (!pred) return (
                     <div key={dow} style={{ background: '#fff', borderRadius: 16, padding: '16px 12px', textAlign: 'center', border: '1.5px solid #e8f0e8', opacity: 0.5 }}>
                       <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>{DOW[dow]}</div>
@@ -912,9 +916,8 @@ export default function PredictionsPage() {
                   return (
                     <div key={dow} style={{ background: isToday ? PRIMARY : '#fff', borderRadius: 16, padding: '16px 12px', textAlign: 'center', border: `1.5px solid ${isToday ? PRIMARY : '#e8f0e8'}`, boxShadow: isToday ? '0 4px 20px rgba(26,92,56,0.25)' : 'none' }}>
                       <div style={{ fontSize: 13, fontWeight: 800, color: isToday ? '#fff' : '#111', marginBottom: 2 }}>{DOW[dow]}</div>
-                      {isToday && <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.7)', marginBottom: 6, fontWeight: 600 }}>TODAY</div>}
-                      {!isToday && <div style={{ marginBottom: 6 }} />}
-                      <div style={{ fontSize: 15, fontWeight: 900, color: isToday ? '#fff' : PRIMARY }}>{cur(pred.mid)}</div>
+                      <div style={{ fontSize: 10, color: isToday ? 'rgba(255,255,255,0.7)' : '#9ca3af', marginBottom: 6, fontWeight: 600 }}>{isToday ? `TODAY · ${dateLbl}` : dateLbl}</div>
+                      <div style={{ fontSize: 15, fontWeight: 900, color: isToday ? '#fff' : PRIMARY }}>{pred.closed ? 'Closed' : cur(pred.mid)}</div>
                       <div style={{ fontSize: 11, color: isToday ? 'rgba(255,255,255,0.65)' : '#9ca3af', marginTop: 2 }}>~{pred.customers} cust</div>
                       <RangeBar min={pred.min} mid={pred.mid} max={pred.max} globalMax={globalMax} />
                       <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 3 }}>
