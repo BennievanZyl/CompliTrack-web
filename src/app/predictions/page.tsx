@@ -3,6 +3,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useRouter } from 'next/navigation'
 import { useStoreContext } from '@/lib/store-context'
+import { seasonIndex, isClosedDate, isFlatDate, LAST_YEAR_MONTH_TOTAL } from '@/lib/seasonality'
 
 const PRIMARY = '#1a5c38'
 const DARK    = '#0a1f12'
@@ -43,6 +44,8 @@ type DayPrediction = {
   domEffect: number      // % adjustment from DOM zone (pos = boost, neg = drag)
   domSamples: number
   spilloverBoost: number // extra % from payday-weekend spillover
+  seasonEffect?: number  // % adjustment for time of year (festive season etc.) vs the training window
+  closed?: boolean       // store closed that day (e.g. 25 Dec)
 }
 
 type AccuracyPoint = {
@@ -127,6 +130,12 @@ function getPaydaySpillover(dateStr: string): number {
   return boost
 }
 
+function wMeanFlat(sameDow: CashupRow[]): number {
+  const w  = sameDow.map((_, i) => Math.pow(0.85, i))
+  const tw = w.reduce((a, b) => a + b, 0)
+  return sameDow.reduce((s, r, i) => s + r.cash_up_total * w[i], 0) / tw
+}
+
 /* ── weighted prediction ─────────────────────────────────────── */
 function predictDow(
   rows: CashupRow[],
@@ -140,6 +149,34 @@ function predictDow(
     .slice(0, limitWeeks)
 
   if (sameDow.length === 0) return null
+
+  /* closed days (e.g. 25 Dec) */
+  if (isClosedDate(targetDateStr)) {
+    return {
+      dow, label: DOW_FULL[dow], mid: 0, min: 0, max: 0, customers: 0, avgTicket: 0,
+      confidence: 95, samples: sameDow.length, domCat: getDomCat(targetDateStr),
+      domEffect: 0, domSamples: 0, spilloverBoost: 0, seasonEffect: 0, closed: true,
+    }
+  }
+
+  /* festive days that trade flat across weekdays: level-based, not weekday-based */
+  if (isFlatDate(targetDateStr)) {
+    const win = rows.filter(r => r.cash_up_date < targetDateStr).sort((x, y) => y.cash_up_date.localeCompare(x.cash_up_date)).slice(0, 84)
+    if (win.length >= 14) {
+      const lvl  = win.reduce((s, r) => s + r.cash_up_total, 0) / win.length
+      const sIdx = win.reduce((s, r) => { const x = seasonIndex(r.cash_up_date); return s + (x > 0 ? x : 1) }, 0) / win.length
+      const mid  = Math.round(lvl * (seasonIndex(targetDateStr) / sIdx) / 10) * 10
+      const cust = win.reduce((s, r) => s + r.customer_count, 0) / win.length
+      return {
+        dow, label: DOW_FULL[dow], mid,
+        min: Math.round(mid * 0.82 / 10) * 10, max: Math.round(mid * 1.18 / 10) * 10,
+        customers: Math.round(cust * mid / lvl), avgTicket: cust > 0 ? Math.round(lvl / cust) : 0,
+        confidence: 55, samples: win.length, domCat: getDomCat(targetDateStr),
+        domEffect: 0, domSamples: 0, spilloverBoost: 0,
+        seasonEffect: Math.round((mid / Math.max(1, wMeanFlat(sameDow)) - 1) * 100),
+      }
+    }
+  }
 
   /* base weighted mean */
   const weights = sameDow.map((_, i) => Math.pow(0.85, i))
@@ -170,7 +207,16 @@ function predictDow(
   const spilloverBoost   = getPaydaySpillover(targetDateStr)
   const spilloverEffect  = Math.round(spilloverBoost * 100)
 
-  const totalMult = (1 + domEffect / 100) * (1 + spilloverBoost)
+  /* Time-of-year adjustment: target date's seasonal index vs the weighted index of the
+     dates the average was built from (so a December day is lifted when it is trained on Sep-Nov) */
+  const winIdx = sameDow.reduce((s, r, i) => {
+    const si = seasonIndex(r.cash_up_date)
+    return s + (si > 0 ? si : 1) * weights[i]
+  }, 0) / tw
+  const seasonMult   = Math.min(2.2, Math.max(0.6, seasonIndex(targetDateStr) / winIdx))
+  const seasonEffect = Math.round((seasonMult - 1) * 100)
+
+  const totalMult = (1 + domEffect / 100) * (1 + spilloverBoost) * seasonMult
   const round10   = (n: number) => Math.round(n / 10) * 10
 
   return {
@@ -187,6 +233,66 @@ function predictDow(
     domEffect,
     domSamples:    sameCat.length,
     spilloverBoost: spilloverEffect,
+    seasonEffect,
+  }
+}
+
+/* ── recent momentum: how the last 2 weeks compare with what the model expected ── */
+function momentumFactor(rows: CashupRow[]): number {
+  const sorted = [...rows].sort((a, b) => b.cash_up_date.localeCompare(a.cash_up_date)).slice(0, 14)
+  let actual = 0, predicted = 0, n = 0
+  for (const t of sorted) {
+    const training = rows.filter(r => r.cash_up_date < t.cash_up_date)
+    const pred = predictDow(training, new Date(t.cash_up_date + 'T12:00:00').getDay(), t.cash_up_date)
+    if (!pred || pred.samples < 3 || pred.mid <= 0) continue
+    actual += t.cash_up_total; predicted += pred.mid; n++
+  }
+  if (n < 7 || predicted <= 0) return 1
+  const ratio = actual / predicted
+  // Damped: carry half the gap, never more than +/-15%
+  return Math.min(1.15, Math.max(0.85, 1 + 0.5 * (ratio - 1)))
+}
+
+function scalePred(p: DayPrediction | null, f: number): DayPrediction | null {
+  if (!p || p.closed || f === 1) return p
+  const r10 = (n: number) => Math.round(n / 10) * 10
+  return { ...p, mid: r10(p.mid * f), min: r10(p.min * f), max: r10(p.max * f), avgTicket: Math.round(p.avgTicket * f) }
+}
+
+type MonthProjection = {
+  monthLabel: string
+  mtd: number
+  daysTraded: number
+  remaining: number
+  daysLeft: number
+  total: number
+  lastYear: number | null
+  momentum: number
+}
+
+function buildMonthProjection(rows: CashupRow[], todayStr: string, f: number): MonthProjection {
+  const ym    = todayStr.substring(0, 7)
+  const year  = parseInt(todayStr.substring(0, 4), 10)
+  const month = parseInt(todayStr.substring(5, 7), 10)
+  const last  = new Date(year, month, 0).getDate()
+  const monthRows = rows.filter(r => r.cash_up_date.startsWith(ym))
+  const done  = new Set(monthRows.map(r => r.cash_up_date))
+  const mtd   = monthRows.reduce((s, r) => s + r.cash_up_total, 0)
+  let remaining = 0, daysLeft = 0
+  for (let d = 1; d <= last; d++) {
+    const ds = `${ym}-${String(d).padStart(2, '0')}`
+    if (done.has(ds) || ds < todayStr) continue
+    const p = predictDow(rows, new Date(ds + 'T12:00:00').getDay(), ds)
+    if (!p || p.closed) continue
+    remaining += p.mid * f
+    daysLeft++
+  }
+  return {
+    monthLabel: new Date(year, month - 1, 1).toLocaleDateString('en-ZA', { month: 'long', year: 'numeric' }),
+    mtd, daysTraded: monthRows.length, remaining: Math.round(remaining / 100) * 100, daysLeft,
+    total: Math.round((mtd + remaining) / 100) * 100,
+    lastYear: LAST_YEAR_MONTH_TOTAL[month] ?? null,
+    momentum: f,
   }
 }
 
@@ -432,6 +538,7 @@ export default function PredictionsPage() {
   const [bestDay,        setBestDay]        = useState<DayPrediction | null>(null)
   const [slowDay,        setSlowDay]        = useState<DayPrediction | null>(null)
   const [trend4w,        setTrend4w]        = useState<number | null>(null)
+  const [monthProj,      setMonthProj]      = useState<MonthProjection | null>(null)
   const [accessDenied,   setAccessDenied]   = useState(false)
 
   /* Phase 2 */
@@ -506,12 +613,14 @@ export default function PredictionsPage() {
     }
 
     /* predictions for each DOW using next occurrence of that day */
+    const momentum = momentumFactor(data)
     const preds = Array.from({ length: 7 }, (_, i) => {
       const dateStr = nextDateForDow(i)
-      return predictDow(data, i, dateStr)
+      return scalePred(predictDow(data, i, dateStr), momentum)
     })
 
-    setTodayPred(predictDow(data, todayDow, todayStr))
+    setMonthProj(buildMonthProjection(data, todayStr, momentum))
+    setTodayPred(scalePred(predictDow(data, todayDow, todayStr), momentum))
     setWeekPreds(preds)
     setAccuracy(buildAccuracy(data, snaps, 10))
 
@@ -526,7 +635,7 @@ export default function PredictionsPage() {
       if (sameDow.length < 2) return null
       const avg = sameDow.reduce((s, r) => s + r.cash_up_total, 0) / sameDow.length
       const matched = valid.find(p => p?.dow === i)
-      return { ...(matched ?? { dow: i, label: DOW_FULL[i], min: avg, max: avg, customers: 0, avgTicket: 0, confidence: 0, samples: sameDow.length, domCat: 'mid' as DomCat, domEffect: 0, domSamples: 0, spilloverBoost: 0 }), mid: avg } as DayPrediction
+      return { ...(matched ?? { dow: i, label: DOW_FULL[i], min: avg, max: avg, customers: 0, avgTicket: 0, confidence: 0, samples: sameDow.length, domCat: 'mid' as DomCat, domEffect: 0, domSamples: 0, spilloverBoost: 0, seasonEffect: 0 }), mid: avg } as DayPrediction
     })
     const validAvgs = dowActualAvgs.filter((d): d is DayPrediction => d !== null)
     if (validAvgs.length > 0) {
@@ -617,6 +726,40 @@ export default function PredictionsPage() {
           </div>
         ) : (
           <>
+            {/* ── Month projection ── */}
+            {monthProj && (
+              <div style={{ marginBottom: 32 }}>
+                <h2 style={{ fontSize: 15, fontWeight: 800, color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 16 }}>
+                  {monthProj.monthLabel} — Month Projection
+                </h2>
+                <div style={{ background: '#fff', borderRadius: 20, padding: '24px 28px', border: '1.5px solid #e8f0e8', display: 'flex', gap: 32, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#9ca3af', textTransform: 'uppercase' }}>Projected month total</div>
+                    <div style={{ fontSize: 34, fontWeight: 900, color: PRIMARY }}>{cur(monthProj.total)}</div>
+                    {monthProj.lastYear && (
+                      <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
+                        Same month last year: {cur(monthProj.lastYear)} ({monthProj.total >= monthProj.lastYear ? '+' : ''}{Math.round((monthProj.total / monthProj.lastYear - 1) * 100)}%)
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#9ca3af', textTransform: 'uppercase' }}>Sold so far</div>
+                    <div style={{ fontSize: 22, fontWeight: 800 }}>{cur(monthProj.mtd)}</div>
+                    <div style={{ fontSize: 12, color: '#9ca3af' }}>{monthProj.daysTraded} trading days</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#9ca3af', textTransform: 'uppercase' }}>Still to come</div>
+                    <div style={{ fontSize: 22, fontWeight: 800 }}>{cur(monthProj.remaining)}</div>
+                    <div style={{ fontSize: 12, color: '#9ca3af' }}>{monthProj.daysLeft} trading days (closed days excluded)</div>
+                  </div>
+                  <div style={{ flex: 1, minWidth: 240, fontSize: 12, color: '#6b7280', lineHeight: 1.5 }}>
+                    Built from your recent trading, the time of year (using 2025's pattern, including the festive surge from about the 19th of December) and month-end paydays.
+                    {Math.abs(monthProj.momentum - 1) >= 0.02 && ` This year is trading ${monthProj.momentum < 1 ? 'below' : 'above'} what the model expected, so the forecast is adjusted ${monthProj.momentum < 1 ? 'down' : 'up'} by ${Math.abs(Math.round((monthProj.momentum - 1) * 100))}%.`}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* ── Today's forecast (single unified card) ── */}
             <div style={{ marginBottom: 32 }}>
               <h2 style={{ fontSize: 15, fontWeight: 800, color: '#6b7280', textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 16 }}>
@@ -687,6 +830,12 @@ export default function PredictionsPage() {
                           <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                             <ConfPill pct={todayPred.confidence} />
                             <DomTag effect={todayPred.domEffect} samples={todayPred.domSamples} cat={todayPred.domCat} spillover={todayPred.spilloverBoost} />
+                            {todayPred.closed && <span style={{ background: '#f3f4f6', color: '#6b7280', borderRadius: 20, padding: '3px 10px', fontSize: 12, fontWeight: 700 }}>Closed today</span>}
+                            {!todayPred.closed && Math.abs(todayPred.seasonEffect ?? 0) >= 3 && (
+                              <span style={{ background: (todayPred.seasonEffect ?? 0) > 0 ? '#f0fdf4' : '#f9fafb', color: (todayPred.seasonEffect ?? 0) > 0 ? '#166534' : '#6b7280', borderRadius: 20, padding: '3px 10px', fontSize: 12, fontWeight: 700 }}>
+                                {(todayPred.seasonEffect ?? 0) > 0 ? '🎄 Time of year +' : '📆 Time of year '}{todayPred.seasonEffect}%
+                              </span>
+                            )}
                             <span style={{ fontSize: 12, color: '#9ca3af' }}>based on {todayPred.samples} previous {DOW_FULL[todayDow]}s</span>
                           </div>
                         </div>
